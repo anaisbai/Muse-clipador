@@ -56,6 +56,17 @@ class MainActivity : Activity() {
             "rodando (${Engine.injector?.name ?: "—"})",
             if (Engine.suspended) "suspenso / digitando" else "parado"
         ))
+        val now = System.currentTimeMillis()
+        card.addView(Ui.statusLine(
+            this, "Teclado",
+            Engine.lastKeyAt > 0 && now - Engine.lastKeyAt < 10 * 60 * 1000,
+            "reconhecido ✔", "aperte uma tecla com o mapeamento ligado"
+        ))
+        card.addView(Ui.statusLine(
+            this, "Mouse",
+            Engine.lastMouseAt > 0 && now - Engine.lastMouseAt < 10 * 60 * 1000,
+            "reconhecido ✔", "mova o mouse (câmera precisa de Shizuku/ADB ativo)"
+        ))
         column.addView(card)
 
         if (!canOverlay()) {

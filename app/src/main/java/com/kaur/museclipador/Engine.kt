@@ -56,6 +56,8 @@ object Engine {
     var onCursorChanged: (() -> Unit)? = null
     /** Editor aguardando o usuário apertar uma tecla para criar o botão. */
     @Volatile var keyCapture: ((Int) -> Unit)? = null
+    @Volatile var lastKeyAt = 0L
+    @Volatile var lastMouseAt = 0L
     @Volatile var profile: Profile? = null
     @Volatile var settings: AppSettings = AppSettings()
     @Volatile var injector: Injector? = null
@@ -139,6 +141,7 @@ object Engine {
 
     /** Retorna true se a tecla foi consumida pelo mapeamento. */
     fun onKey(code: Int, down: Boolean): Boolean {
+        if (down) lastKeyAt = System.currentTimeMillis()
         // Editor capturando tecla: apertou G, cria botão G; espaço, cria espaço.
         keyCapture?.let { capture ->
             if (down) {
@@ -152,7 +155,7 @@ object Engine {
 
         // Tecla da Visão de jogo: suspende/libera a câmera (mouse livre com setinha).
         val cameraNode = p.nodes.firstOrNull { it.type == NodeType.CAMERA }
-        if (cameraNode != null && code == cameraNode.suspendKeyCode) {
+        if (cameraNode != null && (code == cameraNode.suspendKeyCode || code == KeyEvent.KEYCODE_F8)) {
             if (down && code !in heldKeys) setCameraSuspended(!cameraSuspended)
             if (down) heldKeys.add(code) else heldKeys.remove(code)
             return true
@@ -211,6 +214,7 @@ object Engine {
     }
 
     fun onMouseDelta(dx: Int, dy: Int) {
+        lastMouseAt = System.currentTimeMillis()
         if (!running || suspended) return
         if (cameraSuspended) {
             // Setinha própria do mapeador anda pela tela.

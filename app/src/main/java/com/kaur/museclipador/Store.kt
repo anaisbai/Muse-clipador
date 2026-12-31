@@ -59,7 +59,9 @@ object Store {
             typingMode = p.getBoolean("typingMode", false),
             showFloatingIcon = p.getBoolean("showFloatingIcon", true),
             showNodesInGame = p.getBoolean("showNodesInGame", true),
-            vibration = p.getBoolean("vibration", false)
+            vibration = p.getBoolean("vibration", false),
+            cursorColor = p.getInt("cursorColor", 0xFFFF7A1A.toInt()),
+            cursorSizeDp = p.getFloat("cursorSizeDp", 26f)
         )
     }
 
@@ -77,6 +79,8 @@ object Store {
             .putBoolean("showFloatingIcon", s.showFloatingIcon)
             .putBoolean("showNodesInGame", s.showNodesInGame)
             .putBoolean("vibration", s.vibration)
+            .putInt("cursorColor", s.cursorColor)
+            .putFloat("cursorSizeDp", s.cursorSizeDp)
             .apply()
     }
 

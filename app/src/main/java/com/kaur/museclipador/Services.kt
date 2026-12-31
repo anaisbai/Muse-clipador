@@ -48,7 +48,7 @@ class MapperAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
-        if (!Engine.running) return false
+        if (!Engine.running && Engine.keyCapture == null) return false
         updateScreenSize()
         val down = event.action == KeyEvent.ACTION_DOWN
         if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return false
@@ -137,11 +137,15 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             overlayType(),
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            // Focável de propósito: o teclado físico vai direto pro editor,
+            // então o "+" reconhece a tecla mesmo sem acessibilidade.
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         )
         runCatching { wm.addView(view, params) }
+        view.isFocusable = true
+        view.isFocusableInTouchMode = true
+        view.requestFocus()
 
         // Barra superior do editor
         val bar = android.widget.HorizontalScrollView(this).apply {
@@ -196,6 +200,22 @@ class OverlayService : Service() {
             profile.nodes.add(KeyNode(type = NodeType.FIRE, label = "Atirar",
                 keyCode = Keys.MOUSE_LEFT, x = 0.8f, y = 0.58f, radiusDp = 44f))
             view.invalidate()
+        }
+        barButton("⌨ Trocar tecla") {
+            val node = view.selected
+            if (node == null) toast("Toque no botão que quer trocar (ex.: Correr/Shift)")
+            else {
+                toast("Aperte a nova tecla pra “${node.label}”…")
+                Engine.keyCapture = { code ->
+                    node.keyCode = code
+                    view.post { view.invalidate() }
+                    toast("“${node.label}” agora é ${Keys.name(code)}")
+                }
+            }
+        }
+        barButton("⏸ Suspender visão") {
+            Engine.setCameraSuspended(!Engine.cameraSuspended)
+            toast(if (Engine.cameraSuspended) "Visão suspensa — setinha livre" else "Visão ativa — câmera no mouse")
         }
         barButton("🗑 Excluir selecionado") {
             view.selected?.let { profile.nodes.remove(it); view.selected = null; view.invalidate() }
@@ -403,6 +423,11 @@ class OverlayService : Service() {
             refresh()
         }
         item("🎯 Editar HUD") { showEditor() }
+        item(if (Engine.cameraSuspended) "👁 Retomar visão (câmera)" else "⏸ Suspender visão (setinha)") {
+            Engine.setCameraSuspended(!Engine.cameraSuspended)
+            toast(if (Engine.cameraSuspended) "Visão suspensa — setinha livre" else "Visão ativa")
+            refresh()
+        }
         item("⚙ Configurações do mouse") {
             startActivity(Intent(ctx, SettingsActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -603,6 +628,38 @@ class EditOverlayView(ctx: Context, private val profile: Profile) : View(ctx) {
     }
 
     override fun performClick(): Boolean = super.performClick()
+
+    /** Teclado físico direto no editor (janela focável). */
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        Engine.lastKeyAt = System.currentTimeMillis()
+        Engine.keyCapture?.let { capture ->
+            Engine.keyCapture = null
+            capture(keyCode)
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    /** Mouse direto no editor: clique também pode virar tecla do botão. */
+    override fun onGenericMotionEvent(event: MotionEvent): Boolean {
+        Engine.lastMouseAt = System.currentTimeMillis()
+        if (event.actionMasked == MotionEvent.ACTION_BUTTON_PRESS) {
+            val code = when {
+                event.buttonState and MotionEvent.BUTTON_PRIMARY != 0 -> Keys.MOUSE_LEFT
+                event.buttonState and MotionEvent.BUTTON_SECONDARY != 0 -> Keys.MOUSE_RIGHT
+                event.buttonState and MotionEvent.BUTTON_TERTIARY != 0 -> Keys.MOUSE_MIDDLE
+                else -> null
+            }
+            if (code != null) {
+                Engine.keyCapture?.let { capture ->
+                    Engine.keyCapture = null
+                    capture(code)
+                    return true
+                }
+            }
+        }
+        return super.onGenericMotionEvent(event)
+    }
 }
 
 /** Setinha própria do mapeador (cursor desenhado por nós, não o do Android). */
@@ -614,7 +671,7 @@ class CursorOverlayView(ctx: Context) : View(ctx) {
         if (!Engine.cameraSuspended) return
         val x = if (Engine.cursorX < 0f) width / 2f else Engine.cursorX
         val y = if (Engine.cursorY < 0f) height / 2f else Engine.cursorY
-        val s = 26f * resources.displayMetrics.density
+        val s = Engine.settings.cursorSizeDp * resources.displayMetrics.density
         val path = android.graphics.Path().apply {
             moveTo(x, y)
             lineTo(x, y + s)
@@ -626,7 +683,7 @@ class CursorOverlayView(ctx: Context) : View(ctx) {
             close()
         }
         paint.style = Paint.Style.FILL
-        paint.color = Color.parseColor("#FF7A1A")
+        paint.color = Engine.settings.cursorColor
         canvas.drawPath(path, paint)
         paint.style = Paint.Style.STROKE
         paint.strokeWidth = 3f

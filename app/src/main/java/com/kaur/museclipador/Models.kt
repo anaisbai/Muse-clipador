@@ -232,5 +232,8 @@ data class AppSettings(
     var typingMode: Boolean = false,
     var showFloatingIcon: Boolean = true,
     var showNodesInGame: Boolean = true,
-    var vibration: Boolean = false
+    var vibration: Boolean = false,
+    /** Setinha própria do mapeador: cor (ARGB) e tamanho em dp. */
+    var cursorColor: Int = 0xFFFF7A1A.toInt(),
+    var cursorSizeDp: Float = 26f
 )

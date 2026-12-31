@@ -84,6 +84,27 @@ class SettingsActivity : Activity() {
             s.vibration = it; save()
         })
 
+        column.addView(Ui.section(this, "Setinha do mapeador (cursor)"))
+        val cursorColors = listOf(
+            "Laranja" to 0xFFFF7A1A.toInt(), "Verde" to 0xFF34C759.toInt(),
+            "Azul" to 0xFF0A84FF.toInt(), "Rosa" to 0xFFFF2D95.toInt(),
+            "Amarelo" to 0xFFFFD60A.toInt(), "Branco" to 0xFFFFFFFF.toInt(),
+            "Vermelho" to 0xFFFF3B30.toInt(), "Roxo" to 0xFFBF5AF2.toInt()
+        )
+        for ((name, color) in cursorColors) {
+            val selected = s.cursorColor == color
+            column.addView(Ui.button(this, "${if (selected) "●" else "○"} Cor da setinha: $name") {
+                s.cursorColor = color; save(); Engine.onCursorChanged?.invoke(); recreate()
+            })
+        }
+        column.addView(Ui.slider(this, "Tamanho da setinha", 14f, 56f, s.cursorSizeDp,
+            { "${it.toInt()} dp" }) {
+            s.cursorSizeDp = it; save(); Engine.onCursorChanged?.invoke()
+        })
+        column.addView(Ui.body(this,
+            "A setinha aparece quando você suspende a Visão de jogo (Alt ou F8, " +
+            "ou pelo menu da bolinha M). O clique toca onde ela estiver."))
+
         column.addView(Ui.section(this, "Transparência dos botões"))
         val profile = Store.activeProfile(this)
         column.addView(Ui.slider(this, "Opacidade no perfil “${profile.name}”", 0.1f, 1f,
