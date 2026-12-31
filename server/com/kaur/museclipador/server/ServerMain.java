@@ -201,25 +201,32 @@ public final class ServerMain {
                 Class<?> os = Class.forName("android.system.Os");
                 java.lang.reflect.Method ioctlBytes = null;
                 java.lang.reflect.Method ioctlInt = null;
+                java.lang.reflect.Method ioctlObj = null;
                 for (java.lang.reflect.Method m : os.getDeclaredMethods()) {
                     m.setAccessible(true);
                     if (!m.getName().equals("ioctl")) continue;
                     Class<?>[] pt = m.getParameterTypes();
                     if (pt.length == 3 && pt[2] == byte[].class) ioctlBytes = m;
                     if (pt.length == 3 && pt[2] == int.class) ioctlInt = m;
+                    if (pt.length == 3 && pt[2] == Object.class) ioctlObj = m;
                 }
                 byte[] relBits = new byte[8];
-                if (ioctlBytes != null) ioctlBytes.invoke(null, fd, 0x80084502, relBits);
+                if (ioctlBytes != null) ioctlBytes.invoke(null, fd, 0x80084522, relBits);
                 boolean hasRel = (relBits[0] & 0x03) != 0;
                 byte[] keyBits = new byte[96];
-                if (ioctlBytes != null) ioctlBytes.invoke(null, fd, 0x80604501, keyBits);
+                if (ioctlBytes != null) ioctlBytes.invoke(null, fd, 0x80604521, keyBits);
                 boolean hasKeys = (keyBits[30 / 8] & (1 << (30 % 8))) != 0
                         || (keyBits[272 / 8] & (1 << (272 % 8))) != 0;
                 byte[] absBits = new byte[8];
-                if (ioctlBytes != null) ioctlBytes.invoke(null, fd, 0x80084503, absBits);
+                if (ioctlBytes != null) ioctlBytes.invoke(null, fd, 0x80084523, absBits);
                 boolean hasAbs = (absBits[0] & 0x03) != 0;
-                if ((hasRel || hasKeys) && !hasAbs && ioctlInt != null) {
-                    ioctlInt.invoke(null, fd, 0x40044590, 1);
+                System.out.println("caps " + device.getName() + " rel=" + hasRel
+                        + " keys=" + hasKeys + " abs=" + hasAbs
+                        + " ioctlInt=" + (ioctlInt != null) + " ioctlObj=" + (ioctlObj != null));
+                if ((hasRel || hasKeys) && !hasAbs) {
+                    if (ioctlInt != null) ioctlInt.invoke(null, fd, 0x40044590, 1);
+                    else if (ioctlObj != null) ioctlObj.invoke(null, fd, 0x40044590, Integer.valueOf(1));
+                    else throw new Exception("sem Os.ioctl");
                     grabOk++;
                     System.out.println("grab " + device.getName() + " ok");
                 }
