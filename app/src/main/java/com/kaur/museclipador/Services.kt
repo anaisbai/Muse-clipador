@@ -42,7 +42,18 @@ class MapperAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) updateScreenSize()
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            updateScreenSize()
+            // Perfil automático: abriu o jogo, troca pro perfil dele.
+            val pkg = event.packageName?.toString() ?: return
+            if (pkg == packageName) return
+            val match = Store.loadProfiles(this).firstOrNull { it.packageName == pkg }
+            if (match != null && Engine.profile?.id != match.id) {
+                Store.setActiveProfileId(this, match.id)
+                Engine.reload(this)
+                Engine.onStateChanged?.invoke()
+            }
+        }
     }
 
     override fun onInterrupt() = Unit
@@ -244,15 +255,52 @@ class OverlayService : Service() {
             else {
                 toast("Aperte a nova tecla pra “${node.label}”…")
                 Engine.armKeyCapture { code ->
-                    node.keyCode = code
-                    view.post { view.invalidate() }
-                    toast("“${node.label}” agora é ${Keys.name(code)}")
+                    view.post {
+                        if (node.type == NodeType.CAMERA) node.suspendKeyCode = code
+                        else node.keyCode = code
+                        view.invalidate()
+                        toast("“${node.label}” agora é ${Keys.name(code)}")
+                    }
                 }
             }
         }
         barButton("⏸ Suspender visão") {
             Engine.setCameraSuspended(!Engine.cameraSuspended)
             toast(if (Engine.cameraSuspended) "Visão suspensa — setinha livre" else "Visão ativa — câmera no mouse")
+        }
+        barButton("↕ Deslize") {
+            toast("Aperte a tecla do deslize…")
+            Engine.armKeyCapture { code ->
+                view.post {
+                    profile.nodes.add(KeyNode(type = NodeType.SWIPE, label = "Deslize",
+                        keyCode = code, x = 0.5f, y = 0.55f, radiusDp = 60f))
+                    view.invalidate()
+                    toast("Deslize ${Keys.name(code)} criado — arraste pro lugar")
+                }
+            }
+        }
+        barButton("🔁 Modo tecla") {
+            val node = view.selected
+            if (node == null) toast("Toque num botão primeiro")
+            else {
+                node.touchMode = (node.touchMode + 1) % 3
+                toast("“${node.label}”: " + when (node.touchMode) {
+                    1 -> "toque ao apertar"
+                    2 -> "toque ao segurar longo"
+                    else -> "segurar"
+                })
+            }
+        }
+        barButton("✖️ Repetir") {
+            val node = view.selected
+            if (node == null) toast("Toque num botão primeiro")
+            else {
+                node.repeatMs = when (node.repeatMs) {
+                    0L -> 180L; 180L -> 110L; 110L -> 70L; else -> 0L
+                }
+                toast(if (node.repeatMs == 0L) "Repetir desligado"
+                    else "Repetir segurando: a cada ${node.repeatMs}ms")
+            }
         }
         barButton("➖ Tamanho") {
             view.selected?.let {
@@ -297,14 +345,43 @@ class OverlayService : Service() {
             setPadding(32, 24, 32, 24)
             background = Ui.roundedBg(Color.parseColor("#F0161C24"), 18f)
         }
-        panel.addView(Ui.section(this, "👁 Visão de jogo — sensibilidade"))
-        panel.addView(Ui.slider(this, "Sensibilidade X", 0.1f, 5f, profile.sensX,
-            { String.format(java.util.Locale.US, "%.2f", it) }) { profile.sensX = it })
-        panel.addView(Ui.slider(this, "Sensibilidade Y", 0.1f, 5f, profile.sensY,
-            { String.format(java.util.Locale.US, "%.2f", it) }) { profile.sensY = it })
-        panel.addView(Ui.body(this,
-            "Tecla de suspender a visão: Alt esquerdo. Suspenso, o mouse vira " +
-            "a setinha do mapeador e o clique toca onde ela estiver."))
+        val settings = Engine.settings
+        fun saveSettings() = Store.saveSettings(this, settings)
+        val cameraNode = profile.nodes.firstOrNull { it.type == NodeType.CAMERA }
+        panel.addView(Ui.section(this, "👁 Visão de jogo"))
+        panel.addView(Ui.button(this,
+            "SEGURE PARA MOSTRAR O CURSOR: ${cameraNode?.let { Keys.name(it.suspendKeyCode) } ?: "Alt"}") {
+            toast("Aperte a tecla que vai mostrar o cursor…")
+            Engine.armKeyCapture { code ->
+                cameraNode?.suspendKeyCode = code
+                panel.post { toast("Cursor agora é ${Keys.name(code)} (segure pra mostrar)") }
+            }
+        })
+        panel.addView(Ui.slider(this, "X", 1f, 100f, profile.sensX * 20f,
+            { "${it.toInt()} Level" }) { profile.sensX = it / 20f })
+        panel.addView(Ui.slider(this, "Y", 1f, 100f, profile.sensY * 20f,
+            { "${it.toInt()} Level" }) { profile.sensY = it / 20f })
+        panel.addView(Ui.slider(this, "TAXA DE HZ", 30f, 300f, settings.pollingHz.toFloat(),
+            { "${it.toInt()}HZ" }) {
+            settings.pollingHz = it.toInt().coerceIn(30, 240); saveSettings()
+        })
+        panel.addView(Ui.toggle(this, "LIMITAR A ÁREA DO MOUSE", settings.limitMouseArea) {
+            settings.limitMouseArea = it; saveSettings()
+        })
+        panel.addView(Ui.toggle(this, "SOLTE ENQUANTO O MOUSE SE MOVE", settings.releaseWhileMoving) {
+            settings.releaseWhileMoving = it; saveSettings()
+        })
+        panel.addView(Ui.slider(this, "DELAY", 0f, 100f, settings.commandDelayMs.toFloat(),
+            { "${it.toInt()}ms" }) {
+            settings.commandDelayMs = it.toLong(); saveSettings()
+        })
+        panel.addView(Ui.toggle(this, "MIRA MAIS PRECISA", settings.preciseAim) {
+            settings.preciseAim = it; saveSettings()
+        })
+        panel.addView(Ui.toggle(this, "Segurar mostra cursor (soltar volta câmera)",
+            settings.holdToShowCursor) {
+            settings.holdToShowCursor = it; saveSettings()
+        })
         lateinit var params: WindowManager.LayoutParams
         panel.addView(Ui.button(this, "✔ Pronto", primary = true) {
             saveProfile(profile)
@@ -476,6 +553,18 @@ class OverlayService : Service() {
             refresh()
         }
         item("🎯 Editar HUD") { showEditor() }
+        item("🎯 Recuo: ${recoilPresetName()} (tocar troca)") {
+            val settings = Engine.settings
+            settings.recoilControl = when {
+                settings.recoilControl <= 0f -> 0.8f
+                settings.recoilControl < 1.2f -> 1.6f
+                settings.recoilControl < 2.2f -> 2.6f
+                else -> 0f
+            }
+            Store.saveSettings(this, settings)
+            toast("Recuo: ${recoilPresetName()}")
+            refresh()
+        }
         item(if (Engine.cameraSuspended) "👁 Retomar visão (câmera)" else "⏸ Suspender visão (setinha)") {
             Engine.setCameraSuspended(!Engine.cameraSuspended)
             toast(if (Engine.cameraSuspended) "Visão suspensa — setinha livre" else "Visão ativa")
@@ -504,6 +593,13 @@ class OverlayService : Service() {
         }
         menu = layout
         runCatching { wm.addView(layout, params) }
+    }
+
+    private fun recoilPresetName(): String = when {
+        Engine.settings.recoilControl <= 0f -> "Desligado"
+        Engine.settings.recoilControl < 1.2f -> "Leve"
+        Engine.settings.recoilControl < 2.2f -> "Médio"
+        else -> "Forte"
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
@@ -556,6 +652,36 @@ class OverlayService : Service() {
 }
 
 /** Desenha os componentes do perfil por cima do jogo (somente visual). */
+/** Analógico redondo estilo Panda/GG: círculo grande com W A S D. */
+object JoystickDraw {
+    fun draw(canvas: Canvas, cx: Float, cy: Float, r: Float, density: Float, alpha: Int) {
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE; textAlign = Paint.Align.CENTER; this.alpha = alpha
+        }
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 3f
+        paint.color = Color.WHITE
+        paint.alpha = alpha
+        canvas.drawCircle(cx, cy, r, paint)
+        val small = r * 0.34f
+        val off = r * 0.58f
+        val keys = listOf(
+            "W" to (cx to cy - off), "S" to (cx to cy + off),
+            "A" to (cx - off to cy), "D" to (cx + off to cy)
+        )
+        text.textSize = 13f * density
+        for ((label, pos) in keys) {
+            paint.alpha = alpha
+            canvas.drawCircle(pos.first, pos.second, small, paint)
+            canvas.drawText(label, pos.first, pos.second + text.textSize * 0.35f, text)
+        }
+        paint.style = Paint.Style.FILL
+        paint.alpha = alpha / 2
+        canvas.drawCircle(cx, cy, r * 0.12f, paint)
+    }
+}
+
 class NodesOverlayView(ctx: Context) : View(ctx) {
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -582,7 +708,13 @@ class NodesOverlayView(ctx: Context) : View(ctx) {
                 NodeType.JOYSTICK -> Color.parseColor("#0A84FF")
                 NodeType.MACRO -> Color.parseColor("#BF5AF2")
                 NodeType.SUSPEND -> Color.parseColor("#F5A623")
+                NodeType.SWIPE -> Color.parseColor("#64D2FF")
+                NodeType.SWIPE -> Color.parseColor("#64D2FF")
                 NodeType.TOUCH -> Color.parseColor("#FF7A1A")
+            }
+            if (node.type == NodeType.JOYSTICK) {
+                JoystickDraw.draw(canvas, cx, cy, r, Engine.density, alpha)
+                continue
             }
             paint.alpha = alpha
             canvas.drawCircle(cx, cy, r, paint)
@@ -595,6 +727,12 @@ class NodesOverlayView(ctx: Context) : View(ctx) {
             textPaint.textSize = 10f * Engine.density
             canvas.drawText(Keys.name(node.keyCode), cx, cy + r + textPaint.textSize + 4f, textPaint)
         }
+        textPaint.alpha = 200
+        textPaint.textSize = 11f * Engine.density
+        canvas.drawText(
+            "${profile.name} · ${Engine.injector?.name ?: "sem injetor"} · recuo ${Engine.settings.recoilControl}",
+            width / 2f, 20f * Engine.density, textPaint
+        )
         if (Engine.suspended) {
             textPaint.alpha = 255
             textPaint.textSize = 16f * Engine.density
@@ -633,7 +771,22 @@ class EditOverlayView(ctx: Context, private val profile: Profile) : View(ctx) {
                 NodeType.JOYSTICK -> Color.parseColor("#0A84FF")
                 NodeType.MACRO -> Color.parseColor("#BF5AF2")
                 NodeType.SUSPEND -> Color.parseColor("#F5A623")
+                NodeType.SWIPE -> Color.parseColor("#64D2FF")
+                NodeType.SWIPE -> Color.parseColor("#64D2FF")
                 NodeType.TOUCH -> Color.parseColor("#FF7A1A")
+            }
+            if (node.type == NodeType.JOYSTICK) {
+                JoystickDraw.draw(canvas, cx, cy, r, density, 255)
+                if (node == selected) {
+                    paint.style = Paint.Style.STROKE
+                    paint.color = Color.parseColor("#FF7A1A")
+                    paint.strokeWidth = 6f
+                    paint.alpha = 255
+                    canvas.drawCircle(cx, cy, r + 6f, paint)
+                }
+                textPaint.textSize = 13f * density
+                canvas.drawText(node.label, cx, cy - r - 8f, textPaint)
+                continue
             }
             paint.style = Paint.Style.FILL
             paint.color = color
@@ -730,7 +883,32 @@ class CursorOverlayView(ctx: Context) : View(ctx) {
         if (!Engine.cameraSuspended) return
         val x = if (Engine.cursorX < 0f) width / 2f else Engine.cursorX
         val y = if (Engine.cursorY < 0f) height / 2f else Engine.cursorY
-        val s = Engine.settings.cursorSizeDp * resources.displayMetrics.density
+        var s = Engine.settings.cursorSizeDp * resources.displayMetrics.density
+        when (Engine.settings.cursorStyle) {
+            1 -> s *= 0.55f // seta pequena
+            2 -> { // mira/cruz
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 4f
+                paint.color = Engine.settings.cursorColor
+                canvas.drawCircle(x, y, s * 0.55f, paint)
+                canvas.drawLine(x - s, y, x - s * 0.3f, y, paint)
+                canvas.drawLine(x + s * 0.3f, y, x + s, y, paint)
+                canvas.drawLine(x, y - s, x, y - s * 0.3f, paint)
+                canvas.drawLine(x, y + s * 0.3f, x, y + s, paint)
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(x, y, 4f, paint)
+                return
+            }
+            3 -> { // círculo
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 4f
+                paint.color = Engine.settings.cursorColor
+                canvas.drawCircle(x, y, s * 0.5f, paint)
+                paint.style = Paint.Style.FILL
+                canvas.drawCircle(x, y, 5f, paint)
+                return
+            }
+        }
         val path = android.graphics.Path().apply {
             moveTo(x, y)
             lineTo(x, y + s)

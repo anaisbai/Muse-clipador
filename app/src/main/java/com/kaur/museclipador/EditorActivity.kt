@@ -121,6 +121,8 @@ class EditorActivity : Activity() {
                 keyCode = Keys.MOUSE_MOVE, x = 0.62f, y = 0.45f, radiusDp = 90f)
             NodeType.FIRE -> KeyNode(type = type, label = "Atirar",
                 keyCode = Keys.MOUSE_LEFT, x = 0.80f, y = 0.58f, radiusDp = 44f)
+            NodeType.SWIPE -> KeyNode(type = type, label = "Deslize",
+                keyCode = android.view.KeyEvent.KEYCODE_Q, x = 0.5f, y = 0.55f, radiusDp = 60f)
             NodeType.SUSPEND -> KeyNode(type = type, label = "Digitar",
                 keyCode = android.view.KeyEvent.KEYCODE_F9, x = 0.50f, y = 0.10f, radiusDp = 28f)
             NodeType.MACRO -> {
@@ -380,6 +382,7 @@ class EditorActivity : Activity() {
                     NodeType.MACRO -> Color.parseColor("#BF5AF2")
                     NodeType.SUSPEND -> Color.parseColor("#F5A623")
                     NodeType.TOUCH -> Ui.ACCENT
+                    NodeType.SWIPE -> Color.parseColor("#64D2FF")
                 }
                 paint.style = Paint.Style.FILL
                 paint.color = color

@@ -11,7 +11,8 @@ enum class NodeType(val label: String) {
     CAMERA("Visão de jogo"),
     MACRO("Macro"),
     FIRE("Botão de tiro"),
-    SUSPEND("Suspender / Digitar")
+    SUSPEND("Suspender / Digitar"),
+    SWIPE("Deslize (swipe)")
 }
 
 enum class MacroMode(val label: String) {
@@ -83,13 +84,18 @@ data class KeyNode(
     var radiusDp: Float = 34f,
     var macroId: String? = null,
     /** Só na Visão de jogo: tecla que suspende/libera a câmera (mouse livre). */
-    var suspendKeyCode: Int = KeyEvent.KEYCODE_ALT_LEFT
+    var suspendKeyCode: Int = KeyEvent.KEYCODE_ALT_LEFT,
+    /** 0 segurar, 1 toque ao apertar, 2 toque ao segurar longo. */
+    var touchMode: Int = 0,
+    /** Multiply: repetir o toque enquanto segura (ms, 0 = desligado). */
+    var repeatMs: Long = 0
 ) {
     fun toJson() = JSONObject()
         .put("id", id).put("type", type.name).put("label", label)
         .put("keyCode", keyCode).put("x", x.toDouble()).put("y", y.toDouble())
         .put("radiusDp", radiusDp.toDouble()).put("macroId", macroId ?: JSONObject.NULL)
         .put("suspendKeyCode", suspendKeyCode)
+        .put("touchMode", touchMode).put("repeatMs", repeatMs)
 
     companion object {
         fun fromJson(o: JSONObject) = KeyNode(
@@ -100,7 +106,9 @@ data class KeyNode(
             o.optDouble("x", 0.5).toFloat(), o.optDouble("y", 0.5).toFloat(),
             o.optDouble("radiusDp", 34.0).toFloat(),
             if (o.isNull("macroId")) null else o.optString("macroId").ifBlank { null },
-            o.optInt("suspendKeyCode", KeyEvent.KEYCODE_ALT_LEFT)
+            o.optInt("suspendKeyCode", KeyEvent.KEYCODE_ALT_LEFT),
+            o.optInt("touchMode", 0),
+            o.optLong("repeatMs", 0)
         )
     }
 }
@@ -235,5 +243,15 @@ data class AppSettings(
     var vibration: Boolean = false,
     /** Setinha própria do mapeador: cor (ARGB) e tamanho em dp. */
     var cursorColor: Int = 0xFFFF7A1A.toInt(),
-    var cursorSizeDp: Float = 26f
+    var cursorSizeDp: Float = 26f,
+    /** Modelo da setinha: 0 seta, 1 seta pequena, 2 mira/cruz, 3 círculo. */
+    var cursorStyle: Int = 0,
+    /** Segurar a tecla mostra o cursor; soltar volta a câmera. */
+    var holdToShowCursor: Boolean = true,
+    /** Limitar a área do mouse (câmera não sai do círculo da Visão). */
+    var limitMouseArea: Boolean = false,
+    /** Solte enquanto o mouse se move (recentra a câmera ao mover rápido). */
+    var releaseWhileMoving: Boolean = false,
+    /** Mira mais precisa: suaviza movimentos pequenos do mouse. */
+    var preciseAim: Boolean = false
 )

@@ -61,7 +61,12 @@ object Store {
             showNodesInGame = p.getBoolean("showNodesInGame", true),
             vibration = p.getBoolean("vibration", false),
             cursorColor = p.getInt("cursorColor", 0xFFFF7A1A.toInt()),
-            cursorSizeDp = p.getFloat("cursorSizeDp", 26f)
+            cursorSizeDp = p.getFloat("cursorSizeDp", 26f),
+            cursorStyle = p.getInt("cursorStyle", 0),
+            holdToShowCursor = p.getBoolean("holdToShowCursor", true),
+            limitMouseArea = p.getBoolean("limitMouseArea", false),
+            releaseWhileMoving = p.getBoolean("releaseWhileMoving", false),
+            preciseAim = p.getBoolean("preciseAim", false)
         )
     }
 
@@ -81,6 +86,11 @@ object Store {
             .putBoolean("vibration", s.vibration)
             .putInt("cursorColor", s.cursorColor)
             .putFloat("cursorSizeDp", s.cursorSizeDp)
+            .putInt("cursorStyle", s.cursorStyle)
+            .putBoolean("holdToShowCursor", s.holdToShowCursor)
+            .putBoolean("limitMouseArea", s.limitMouseArea)
+            .putBoolean("releaseWhileMoving", s.releaseWhileMoving)
+            .putBoolean("preciseAim", s.preciseAim)
             .apply()
     }
 

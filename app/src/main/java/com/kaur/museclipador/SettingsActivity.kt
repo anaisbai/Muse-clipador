@@ -84,7 +84,16 @@ class SettingsActivity : Activity() {
             s.vibration = it; save()
         })
 
-        column.addView(Ui.section(this, "Setinha do mapeador (cursor)"))
+        column.addView(Ui.section(this, "MUDAR O CURSOR"))
+        val cursorStyles = listOf(
+            "➤ Seta grande", "➤ Seta pequena", "⊕ Mira (cruz)", "◎ Círculo"
+        )
+        cursorStyles.forEachIndexed { index, name ->
+            val selected = s.cursorStyle == index
+            column.addView(Ui.button(this, "${if (selected) "●" else "○"} $name") {
+                s.cursorStyle = index; save(); Engine.onCursorChanged?.invoke(); recreate()
+            })
+        }
         val cursorColors = listOf(
             "Laranja" to 0xFFFF7A1A.toInt(), "Verde" to 0xFF34C759.toInt(),
             "Azul" to 0xFF0A84FF.toInt(), "Rosa" to 0xFFFF2D95.toInt(),

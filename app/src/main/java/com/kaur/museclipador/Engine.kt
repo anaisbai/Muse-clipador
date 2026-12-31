@@ -85,6 +85,7 @@ object Engine {
     private var delayExec: ScheduledExecutorService? = null
     @Volatile private var keyCaptureAt = 0L
     @Volatile private var camIdleTicks = 0
+    @Volatile private var fireStartedAt = 0L
 
     fun armKeyCapture(capture: (Int) -> Unit) {
         keyCaptureAt = System.currentTimeMillis()
@@ -199,7 +200,12 @@ object Engine {
         val cameraNode = p.nodes.firstOrNull { it.type == NodeType.CAMERA }
         if (!suspended && cameraNode != null &&
             (code == cameraNode.suspendKeyCode || code == KeyEvent.KEYCODE_F8)) {
-            if (down && code !in heldKeys) setCameraSuspended(!cameraSuspended)
+            if (settings.holdToShowCursor) {
+                // Segure para mostrar o cursor: soltou, a câmera volta.
+                setCameraSuspended(down)
+            } else if (down && code !in heldKeys) {
+                setCameraSuspended(!cameraSuspended)
+            }
             if (down) heldKeys.add(code) else heldKeys.remove(code)
             return true
         }
@@ -233,8 +239,11 @@ object Engine {
             when (node.type) {
                 NodeType.TOUCH, NodeType.FIRE -> if (node.keyCode == code) {
                     consumed = true
-                    if (down) pointerDown("node:${node.id}", node.x * screenW, node.y * screenH)
-                    else pointerUp("node:${node.id}")
+                    handleTouchNode(node, down)
+                }
+                NodeType.SWIPE -> if (node.keyCode == code) {
+                    consumed = true
+                    if (down) runSwipe(node)
                 }
                 NodeType.MACRO -> if (node.keyCode == code) {
                     consumed = true
@@ -248,6 +257,66 @@ object Engine {
     }
 
     fun onMouseButton(code: Int, down: Boolean): Boolean = onKey(code, down)
+
+    private val repeatJobs = ConcurrentHashMap<String, Boolean>()
+    private val longPressAt = ConcurrentHashMap<String, Long>()
+
+    private fun handleTouchNode(node: KeyNode, down: Boolean) {
+        val key = "node:${node.id}"
+        when (node.touchMode) {
+            1 -> if (down) { // toque ao apertar
+                pointerDown(key, node.x * screenW, node.y * screenH)
+                macroExec?.schedule({ pointerUp(key) }, 70, TimeUnit.MILLISECONDS)
+            }
+            2 -> { // toque ao segurar longo
+                if (down) {
+                    longPressAt[node.id] = System.currentTimeMillis()
+                    macroExec?.schedule({
+                        if (longPressAt[node.id] != null && node.keyCode in heldKeys) {
+                            pointerDown(key, node.x * screenW, node.y * screenH)
+                            macroExec?.schedule({ pointerUp(key) }, 70, TimeUnit.MILLISECONDS)
+                        }
+                    }, 450, TimeUnit.MILLISECONDS)
+                } else longPressAt.remove(node.id)
+            }
+            else -> { // segurar (normal) + Multiply
+                if (down) {
+                    pointerDown(key, node.x * screenW, node.y * screenH)
+                    if (node.repeatMs > 0) {
+                        repeatJobs[node.id] = true
+                        Thread {
+                            while (repeatJobs[node.id] == true && running) {
+                                Thread.sleep(node.repeatMs.coerceAtLeast(60))
+                                if (repeatJobs[node.id] != true) break
+                                pointerUp(key)
+                                Thread.sleep(45)
+                                if (repeatJobs[node.id] == true) {
+                                    pointerDown(key, node.x * screenW, node.y * screenH)
+                                }
+                            }
+                        }.apply { isDaemon = true }.start()
+                    }
+                } else {
+                    repeatJobs[node.id] = false
+                    pointerUp(key)
+                }
+            }
+        }
+    }
+
+    private fun runSwipe(node: KeyNode) {
+        val key = "swipe:${node.id}"
+        val cx = node.x * screenW; val cy = node.y * screenH
+        val len = node.radiusDp * density * 2.2f
+        pointerDown(key, cx, cy)
+        val steps = 8
+        for (i in 1..steps) {
+            macroExec?.schedule({
+                pointers[key]?.let { it.y = cy - len * i / steps }
+            }, i * 18L, TimeUnit.MILLISECONDS)
+        }
+        macroExec?.schedule({ pointerUp(key) }, steps * 18L + 40, TimeUnit.MILLISECONDS)
+    }
 
     fun setCameraSuspended(value: Boolean) {
         if (cameraSuspended == value) return
@@ -284,6 +353,26 @@ object Engine {
 
     fun onScroll(steps: Int) {
         if (!running || suspended || steps == 0) return
+        if (KeyEvent.KEYCODE_CTRL_LEFT in heldKeys || KeyEvent.KEYCODE_CTRL_RIGHT in heldKeys) {
+            // Pinch-to-zoom com Ctrl + rodinha.
+            val cx = screenW / 2f; val cy = screenH / 2f
+            val start = 90f * density
+            val end = if (steps > 0) start * 1.9f else start * 0.45f
+            pointerDown("pinch1", cx - start, cy)
+            pointerDown("pinch2", cx + start, cy)
+            val stepsAnim = 8
+            for (i in 1..stepsAnim) {
+                macroExec?.schedule({
+                    val off = start + (end - start) * i / stepsAnim
+                    pointers["pinch1"]?.x = cx - off
+                    pointers["pinch2"]?.x = cx + off
+                }, i * 20L, TimeUnit.MILLISECONDS)
+            }
+            macroExec?.schedule({
+                pointerUp("pinch1"); pointerUp("pinch2")
+            }, stepsAnim * 20L + 50, TimeUnit.MILLISECONDS)
+            return
+        }
         val code = if (steps > 0) Keys.SCROLL_UP else Keys.SCROLL_DOWN
         val repeats = (abs(steps) * settings.scrollSpeed).roundToInt().coerceIn(1, 10)
         val nodes = profile?.nodes?.filter {
@@ -401,10 +490,13 @@ object Engine {
         val cx = node.x * screenW; val cy = node.y * screenH
         val radius = node.radiusDp * density
         if (active) {
+            val existed = pointers.containsKey("joy")
             pointerDown("joy", cx, cy)
-            pointers["joy"]?.let {
-                it.x = cx + joyVecX * radius
-                it.y = cy + joyVecY * radius
+            if (existed) {
+                pointers["joy"]?.let {
+                    it.x = cx + joyVecX * radius
+                    it.y = cy + joyVecY * radius
+                }
             }
         } else {
             joyVecX = 0f; joyVecY = 0f
@@ -451,18 +543,43 @@ object Engine {
         val adsFactor = if (ads) settings.adsSensitivity / settings.mouseSensitivity.coerceAtLeast(0.1f) else 1f
         var moveX = dx * baseX * adsFactor * if (settings.invertX) -1f else 1f
         var moveY = dy * baseY * adsFactor * if (settings.invertY) -1f else 1f
+        if (settings.preciseAim) {
+            // Mira mais precisa: movimento pequeno anda menos, grande normal.
+            val mag = hypot(moveX, moveY)
+            val factor = (mag / 40f).coerceIn(0.35f, 1f)
+            moveX *= factor; moveY *= factor
+        }
         // Compensação de recuo escalada pelo tempo (igual em qualquer polling).
         if (firingNow && settings.recoilControl > 0f) {
-            moveY += settings.recoilControl * (1000f / settings.pollingHz.coerceIn(30, 240)) / 16.7f
-        }
+            // Recuo multi-estágio: cresce durante a rajada.
+            if (fireStartedAt == 0L) fireStartedAt = System.currentTimeMillis()
+            val heldMs = System.currentTimeMillis() - fireStartedAt
+            val stage = when {
+                heldMs < 400 -> 0.6f
+                heldMs < 1000 -> 1f
+                else -> 1.45f
+            }
+            moveY += settings.recoilControl * stage *
+                (1000f / settings.pollingHz.coerceIn(30, 240)) / 16.7f
+        } else fireStartedAt = 0L
 
         camX += moveX; camY += moveY
+        if (settings.limitMouseArea) {
+            val offX = camX - cx; val offY = camY - cy
+            val off = hypot(offX, offY)
+            val maxOff = radius * 1.6f
+            if (off > maxOff && off > 0f) {
+                camX = cx + offX / off * maxOff
+                camY = cy + offY / off * maxOff
+            }
+        }
         pointerDown("cam", camX, camY)
         pointers["cam"]?.let { it.x = camX; it.y = camY }
 
         val offset = hypot(camX - cx, camY - cy)
         val nearEdge = camX < 48f || camY < 48f || camX > screenW - 48f || camY > screenH - 48f
-        if (offset > radius * 1.9f || nearEdge) {
+        val fastMove = settings.releaseWhileMoving && hypot(moveX, moveY) > radius * 0.9f
+        if ((!settings.limitMouseArea && offset > radius * 1.9f) || nearEdge || fastMove) {
             pointerUp("cam")
             camRecenterPending = true
         }
