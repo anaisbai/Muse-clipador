@@ -83,6 +83,43 @@ class MainActivity : Activity() {
             })
         }
 
+        // Pronto pra jogar? + diagnóstico (ordem do CEO/juízes)
+        val ready = canOverlay() &&
+            (MapperAccessibilityService.instance != null || ServerLink.connected)
+        column.addView(Ui.section(this,
+            if (ready) "✅ Tudo pronto pra jogar" else "⚠️ Falta ativar — veja os botões acima"))
+        if (!ServerLink.connected) {
+            column.addView(Ui.body(this,
+                "Sem Shizuku/ADB ativo: teclado funciona, mas câmera e tiro do mouse NÃO. " +
+                "Ative em Ativação → Shizuku."))
+        }
+        column.addView(Ui.section(this, "Diagnóstico do toque"))
+        column.addView(Ui.body(this,
+            "Injetor: ${Engine.injector?.name ?: "NENHUM"}\n" +
+            "Tela: ${Engine.screenW}×${Engine.screenH} · Motor: ${if (Engine.running) "ligado" else "parado"}" +
+            "${if (Engine.suspended) " (SUSPENSO)" else ""}\n" +
+            "Última tecla: ${Engine.lastKeyDiag}\n" +
+            "Gestos: ${Engine.gesturesOk} ok / ${Engine.gesturesCancelled} cancelados\n" +
+            "Servidor: ${ServerLink.status}"))
+        column.addView(Ui.button(this, "👆 Testar toque (centro em 3s)") {
+            val injector = Engine.injector
+                ?: MapperAccessibilityService.instance?.let { AccessibilityInjector(it) }
+            if (injector == null) {
+                toast("Nenhum injetor: ative acessibilidade ou Shizuku")
+            } else {
+                toast("Toque de teste em 3s — abra o jogo e veja o centro")
+                val handler = android.os.Handler(android.os.Looper.getMainLooper())
+                handler.postDelayed({
+                    val cx = Engine.screenW / 2f; val cy = Engine.screenH / 2f
+                    injector.frame(listOf(PointerFrame(19, cx, cy, cx, cy, PointerPhase.DOWN)), 16)
+                    handler.postDelayed({
+                        injector.frame(listOf(PointerFrame(19, cx, cy, cx, cy, PointerPhase.UP)), 16)
+                        toast("Toque enviado pelo ${injector.name}")
+                    }, 120)
+                }, 3000)
+            }
+        })
+
         column.addView(Ui.section(this, "Jogo selecionado: ${active.name}"))
         column.addView(Ui.button(this, "▶  Iniciar Jogo", primary = true) { startGame(active) })
         column.addView(Ui.button(this, "🎯  Editar sobre o jogo (ver o HUD)") {
@@ -147,7 +184,9 @@ class MainActivity : Activity() {
             return
         }
         if (MapperAccessibilityService.instance == null && !ServerLink.connected) {
-            toast("Ative a acessibilidade ou o servidor ADB para mapear")
+            toast("Falta ativar: ligue a acessibilidade ou o Shizuku primeiro")
+            startActivity(Intent(this, ActivationActivity::class.java))
+            return
         }
         Store.setActiveProfileId(this, profile.id)
         OverlayService.start(this)

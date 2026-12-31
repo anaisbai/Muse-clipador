@@ -69,11 +69,7 @@ class MapperAccessibilityService : AccessibilityService() {
             KeyEvent.KEYCODE_BUTTON_3 -> Keys.MOUSE_MIDDLE
             else -> event.keyCode
         }
-        // Com servidor vivo, a tecla já vem pelo evdev: consome sem duplicar.
-        // Se o servidor está mudo, a acessibilidade assume (nada morre).
-        if (ServerLink.alive() && Engine.keyCapture == null) {
-            return !Engine.suspended
-        }
+        // Acessibilidade sempre entrega; o Engine deduplica com o servidor.
         return Engine.onKey(code, down)
     }
 
@@ -132,7 +128,7 @@ class OverlayService : Service() {
         wm = getSystemService(WindowManager::class.java)
         startForeground(NOTIF_ID, buildNotification())
         Engine.start(this)
-        Engine.onStateChanged = { refresh() }
+        Engine.onStateChanged = { android.os.Handler(android.os.Looper.getMainLooper()).post { refresh() } }
         Engine.onCursorChanged = { cursorView?.postInvalidate() }
         refresh()
     }
@@ -209,7 +205,7 @@ class OverlayService : Service() {
                 ).apply { rightMargin = Ui.dp(this@OverlayService, 8) }
             })
         }
-        barButton("💾 Salvar") { saveProfile(profile); toast("Keymap salvo") }
+        barButton("💾 Salvar") { saveProfile(profile); Engine.reload(this); toast("Salvo e aplicado ✔") }
         barButton("▶ Salvar e ativar") {
             saveProfile(profile)
             closeEditor()
@@ -320,6 +316,7 @@ class OverlayService : Service() {
         }
         barButton("✖ Fechar") {
             saveProfile(profile)
+            Engine.reload(this)
             closeEditor()
             Engine.setSuspended(suspendedBeforeEdit)
             refresh()

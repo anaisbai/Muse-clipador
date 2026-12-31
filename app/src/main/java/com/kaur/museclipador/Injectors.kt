@@ -24,6 +24,8 @@ class AccessibilityInjector(private val service: AccessibilityService) : Injecto
     override val needsHeartbeat = true
     private val strokes = HashMap<Int, GestureDescription.StrokeDescription>()
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var lastDispatchAt = 0L
+    private var pending: List<PointerFrame>? = null
 
     private val callback = object : AccessibilityService.GestureResultCallback() {
         override fun onCompleted(gestureDescription: GestureDescription?) {
@@ -38,13 +40,38 @@ class AccessibilityInjector(private val service: AccessibilityService) : Injecto
     @Synchronized
     override fun frame(frames: List<PointerFrame>, tickMs: Long) {
         if (frames.isEmpty()) return
-        // DOWN+UP do mesmo dedo no mesmo gesto = dedos simultâneos: separa.
+        // Tap rápido DOWN+UP: um gesto só, atômico, 70ms (pular/agachar).
         val downIds = frames.filter { it.phase == PointerPhase.DOWN }.map { it.pointerId }.toSet()
-        val now = frames.filter { !(it.phase == PointerPhase.UP && it.pointerId in downIds) }
-        val later = frames.filter { it.phase == PointerPhase.UP && it.pointerId in downIds }
-        dispatch(now, tickMs)
-        if (later.isNotEmpty()) {
-            handler.postDelayed({ frame(later, tickMs) }, 70)
+        val taps = frames.filter { it.phase == PointerPhase.UP && it.pointerId in downIds }
+        val rest = frames.filter { !(it.pointerId in taps.map { t -> t.pointerId }) }
+        if (taps.isNotEmpty() && rest.isEmpty()) {
+            dispatchTap(taps)
+            return
+        }
+        val hasEdge = frames.any { it.phase != PointerPhase.MOVE }
+        val nowMs = System.currentTimeMillis()
+        // Coalesce MOVE/heartbeat a ~40Hz: gesto novo não cancela o anterior.
+        if (!hasEdge && nowMs - lastDispatchAt < 25) {
+            pending = frames
+            return
+        }
+        lastDispatchAt = nowMs
+        dispatch(frames, tickMs)
+    }
+
+    private fun dispatchTap(taps: List<PointerFrame>) {
+        runCatching {
+            val builder = GestureDescription.Builder()
+            for (f in taps) {
+                val path = Path().apply {
+                    moveTo(f.x, f.y)
+                    lineTo(f.x + 0.1f, f.y)
+                }
+                builder.addStroke(GestureDescription.StrokeDescription(path, 0, 70, false))
+                strokes.remove(f.pointerId)
+            }
+            service.dispatchGesture(builder.build(), callback, handler)
+            Engine.lastFrameAt = System.currentTimeMillis()
         }
     }
 
@@ -54,7 +81,7 @@ class AccessibilityInjector(private val service: AccessibilityService) : Injecto
             val builder = GestureDescription.Builder()
             // Duração curta, perto do tick: gesto novo não cancela o anterior
             // e o heartbeat mantém o dedo vivo enquanto segura a tecla.
-            val duration = tickMs.coerceIn(16, 30)
+            val duration = 40L
             for (f in frames) {
                 val path = Path().apply {
                     moveTo(f.prevX, f.prevY)

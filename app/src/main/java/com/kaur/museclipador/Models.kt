@@ -164,7 +164,7 @@ data class Profile(
                 macros = mutableListOf(macro),
                 nodes = mutableListOf(
                     KeyNode(type = NodeType.JOYSTICK, label = "WASD", keyCode = KeyEvent.KEYCODE_W,
-                        x = 0.16f, y = 0.72f, radiusDp = 64f),
+                        x = 0.16f, y = 0.72f, radiusDp = 82f),
                     KeyNode(type = NodeType.CAMERA, label = "Visão de jogo", keyCode = Keys.MOUSE_MOVE,
                         x = 0.62f, y = 0.45f, radiusDp = 90f),
                     KeyNode(type = NodeType.FIRE, label = "Atirar", keyCode = Keys.MOUSE_LEFT,
@@ -247,7 +247,7 @@ data class AppSettings(
     /** Modelo da setinha: 0 seta, 1 seta pequena, 2 mira/cruz, 3 círculo. */
     var cursorStyle: Int = 0,
     /** Segurar a tecla mostra o cursor; soltar volta a câmera. */
-    var holdToShowCursor: Boolean = true,
+    var holdToShowCursor: Boolean = false,
     /** Limitar a área do mouse (câmera não sai do círculo da Visão). */
     var limitMouseArea: Boolean = false,
     /** Solte enquanto o mouse se move (recentra a câmera ao mover rápido). */

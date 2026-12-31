@@ -63,7 +63,7 @@ object Store {
             cursorColor = p.getInt("cursorColor", 0xFFFF7A1A.toInt()),
             cursorSizeDp = p.getFloat("cursorSizeDp", 26f),
             cursorStyle = p.getInt("cursorStyle", 0),
-            holdToShowCursor = p.getBoolean("holdToShowCursor", true),
+            holdToShowCursor = p.getBoolean("holdToShowCursor", false),
             limitMouseArea = p.getBoolean("limitMouseArea", false),
             releaseWhileMoving = p.getBoolean("releaseWhileMoving", false),
             preciseAim = p.getBoolean("preciseAim", false)

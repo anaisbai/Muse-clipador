@@ -95,6 +95,9 @@ object Engine {
     private val pointers = ConcurrentHashMap<String, Pointer>()
     private val usedIds = ConcurrentHashMap.newKeySet<Int>()
     private val heldKeys = ConcurrentHashMap.newKeySet<Int>()
+    private val keyOrder = java.util.Collections.synchronizedList(mutableListOf<Int>())
+    @Volatile var joyVecXPublic = 0f
+    @Volatile var joyVecYPublic = 0f
     private val loopMacros = ConcurrentHashMap<String, Boolean>()
     private var tickExec: ScheduledExecutorService? = null
     private var macroExec: ScheduledExecutorService? = null
@@ -179,8 +182,16 @@ object Engine {
     // ---------------------------------------------------------------- entrada
 
     /** Retorna true se a tecla foi consumida pelo mapeamento. */
+    private val lastKeyEvent = ConcurrentHashMap<Int, Long>()
+
     fun onKey(code: Int, down: Boolean): Boolean {
-        if (down) lastKeyAt = System.currentTimeMillis()
+        // Dedupe: mesma tecla/fase vindo de acessibilidade + servidor.
+        val dedupeKey = code * 2 + if (down) 1 else 0
+        val nowMs = System.currentTimeMillis()
+        val last = lastKeyEvent[dedupeKey] ?: 0L
+        if (nowMs - last < 60 && keyCapture == null) return true
+        lastKeyEvent[dedupeKey] = nowMs
+        if (down) lastKeyAt = nowMs
         // Editor capturando tecla: apertou G, cria botão G; espaço, cria espaço.
         keyCapture?.let { capture ->
             if (System.currentTimeMillis() - keyCaptureAt > 10_000) {
@@ -199,7 +210,7 @@ object Engine {
         // Tecla da Visão de jogo: suspende/libera a câmera (mouse livre com setinha).
         val cameraNode = p.nodes.firstOrNull { it.type == NodeType.CAMERA }
         if (!suspended && cameraNode != null &&
-            (code == cameraNode.suspendKeyCode || code == KeyEvent.KEYCODE_F8)) {
+            code == cameraNode.suspendKeyCode) {
             if (settings.holdToShowCursor) {
                 // Segure para mostrar o cursor: soltou, a câmera volta.
                 setCameraSuspended(down)
@@ -225,7 +236,12 @@ object Engine {
         if (suspended) return false // digitação normal: tecla passa pro jogo
 
         val wasHeld = code in heldKeys
-        if (down) heldKeys.add(code) else heldKeys.remove(code)
+        if (down) {
+            heldKeys.add(code)
+            if (!wasHeld) { keyOrder.remove(code); keyOrder.add(code) }
+        } else {
+            heldKeys.remove(code); keyOrder.remove(code)
+        }
         if (down && wasHeld) return true // ignora auto-repeat do teclado
 
         var consumed = false
@@ -476,17 +492,25 @@ object Engine {
     private fun updateJoystick() {
         val node = profile?.nodes?.firstOrNull { it.type == NodeType.JOYSTICK } ?: return
         var tx = 0f; var ty = 0f
-        if (KeyEvent.KEYCODE_W in heldKeys || KeyEvent.KEYCODE_DPAD_UP in heldKeys) ty -= 1f
-        if (KeyEvent.KEYCODE_S in heldKeys || KeyEvent.KEYCODE_DPAD_DOWN in heldKeys) ty += 1f
-        if (KeyEvent.KEYCODE_A in heldKeys || KeyEvent.KEYCODE_DPAD_LEFT in heldKeys) tx -= 1f
-        if (KeyEvent.KEYCODE_D in heldKeys || KeyEvent.KEYCODE_DPAD_RIGHT in heldKeys) tx += 1f
+        // Última tecla apertada vence no eixo (strafe igual PC/Panda).
+        val order = keyOrder.toList()
+        fun lastOf(vararg codes: Int): Int =
+            codes.maxOfOrNull { order.lastIndexOf(it) } ?: -1
+        val upAt = lastOf(KeyEvent.KEYCODE_W, KeyEvent.KEYCODE_DPAD_UP)
+        val downAt = lastOf(KeyEvent.KEYCODE_S, KeyEvent.KEYCODE_DPAD_DOWN)
+        val leftAt = lastOf(KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_DPAD_LEFT)
+        val rightAt = lastOf(KeyEvent.KEYCODE_D, KeyEvent.KEYCODE_DPAD_RIGHT)
+        if (upAt >= 0 || downAt >= 0) ty = if (upAt > downAt) -1f else 1f
+        if (leftAt >= 0 || rightAt >= 0) tx = if (leftAt > rightAt) -1f else 1f
         val len = hypot(tx, ty)
         if (len > 1f) { tx /= len; ty /= len }
         // Suavização por tempo: mesma resposta em qualquer polling.
         val alpha = (0.65f * 120f / settings.pollingHz.coerceIn(30, 240)).coerceIn(0.1f, 1f)
         joyVecX += (tx - joyVecX) * alpha
         joyVecY += (ty - joyVecY) * alpha
-        val active = tx != 0f || ty != 0f || hypot(joyVecX, joyVecY) > 0.08f
+        joyVecXPublic = joyVecX; joyVecYPublic = joyVecY
+        val active = tx != 0f || ty != 0f
+        if (!active) { joyVecX = 0f; joyVecY = 0f }
         val cx = node.x * screenW; val cy = node.y * screenH
         val radius = node.radiusDp * density
         if (active) {
@@ -506,7 +530,9 @@ object Engine {
 
     private fun updateCamera() {
         if (cameraSuspended) return
-        val node = profile?.nodes?.firstOrNull { it.type == NodeType.CAMERA } ?: return
+        val node = profile?.nodes?.firstOrNull { it.type == NodeType.CAMERA } ?: run {
+            accumDx.set(0); accumDy.set(0); return
+        }
         val cx = node.x * screenW; val cy = node.y * screenH
         val radius = node.radiusDp * density
 
@@ -564,14 +590,13 @@ object Engine {
         } else fireStartedAt = 0L
 
         camX += moveX; camY += moveY
-        if (settings.limitMouseArea) {
-            val offX = camX - cx; val offY = camY - cy
-            val off = hypot(offX, offY)
-            val maxOff = radius * 1.6f
-            if (off > maxOff && off > 0f) {
-                camX = cx + offX / off * maxOff
-                camY = cy + offY / off * maxOff
-            }
+        val camExisted = pointers.containsKey("cam") &&
+            pointers["cam"]?.phase != PointerPhase.UP
+        if (!camExisted) {
+            // Pousa no centro; o movimento entra no próximo tick.
+            camX = cx; camY = cy
+            pointerDown("cam", cx, cy)
+            return
         }
         pointerDown("cam", camX, camY)
         pointers["cam"]?.let { it.x = camX; it.y = camY }
@@ -579,7 +604,8 @@ object Engine {
         val offset = hypot(camX - cx, camY - cy)
         val nearEdge = camX < 48f || camY < 48f || camX > screenW - 48f || camY > screenH - 48f
         val fastMove = settings.releaseWhileMoving && hypot(moveX, moveY) > radius * 0.9f
-        if ((!settings.limitMouseArea && offset > radius * 1.9f) || nearEdge || fastMove) {
+        val limit = if (settings.limitMouseArea) radius * 1.1f else radius * 1.9f
+        if (offset > limit || nearEdge || fastMove) {
             pointerUp("cam")
             camRecenterPending = true
         }
