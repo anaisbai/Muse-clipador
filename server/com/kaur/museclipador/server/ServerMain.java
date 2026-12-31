@@ -96,7 +96,7 @@ public final class ServerMain {
             toApp = writer;
             send("STATUS injector=" + injector.status()
                     + " dispositivos=" + openDevices.size()
-                    + " evdev_ok=" + evdevOk + " evdev_falha=" + evdevFail);
+                    + " evdev_ok=" + evdevOk + " evdev_falha=" + evdevFail + " grab=" + grabOk);
             BufferedReader fromApp = new BufferedReader(
                     new InputStreamReader(client.getInputStream()));
             String line;
@@ -114,6 +114,7 @@ public final class ServerMain {
     }
 
     static volatile int evdevOk = 0;
+    static volatile int grabOk = 0;
     static volatile int evdevFail = 0;
     private final java.util.Set<String> openDevices =
             java.util.Collections.synchronizedSet(new java.util.HashSet<>());
@@ -200,7 +201,8 @@ public final class ServerMain {
                 Class<?> os = Class.forName("android.system.Os");
                 java.lang.reflect.Method ioctlBytes = null;
                 java.lang.reflect.Method ioctlInt = null;
-                for (java.lang.reflect.Method m : os.getMethods()) {
+                for (java.lang.reflect.Method m : os.getDeclaredMethods()) {
+                    m.setAccessible(true);
                     if (!m.getName().equals("ioctl")) continue;
                     Class<?>[] pt = m.getParameterTypes();
                     if (pt.length == 3 && pt[2] == byte[].class) ioctlBytes = m;
@@ -218,6 +220,7 @@ public final class ServerMain {
                 boolean hasAbs = (absBits[0] & 0x03) != 0;
                 if ((hasRel || hasKeys) && !hasAbs && ioctlInt != null) {
                     ioctlInt.invoke(null, fd, 0x40044590, 1);
+                    grabOk++;
                     System.out.println("grab " + device.getName() + " ok");
                 }
             } catch (Exception e) {

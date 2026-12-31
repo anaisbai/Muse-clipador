@@ -92,6 +92,14 @@ object ShizukuActivator {
     }
 
     private fun bind(ctx: Context) {
+        // Reinicia o servidor: mata o antigo (sem trava do mouse) e sobe o novo.
+        runCatching {
+            val oldArgs = Shizuku.UserServiceArgs(
+                ComponentName(ctx.packageName, ServerUserService::class.java.name)
+            ).daemon(false).processNameSuffix("server")
+            Shizuku.unbindUserService(oldArgs, connection, true)
+        }
+        Thread.sleep(600)
         val args = Shizuku.UserServiceArgs(
             ComponentName(ctx.packageName, ServerUserService::class.java.name)
         )
