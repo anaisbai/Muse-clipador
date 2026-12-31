@@ -48,6 +48,14 @@ object Engine {
         private set
     @Volatile var suspended = false
         private set
+    /** Visão de jogo suspensa: câmera solta, mouse vira setinha livre. */
+    @Volatile var cameraSuspended = false
+        private set
+    @Volatile var cursorX = -1f
+    @Volatile var cursorY = -1f
+    var onCursorChanged: (() -> Unit)? = null
+    /** Editor aguardando o usuário apertar uma tecla para criar o botão. */
+    @Volatile var keyCapture: ((Int) -> Unit)? = null
     @Volatile var profile: Profile? = null
     @Volatile var settings: AppSettings = AppSettings()
     @Volatile var injector: Injector? = null
@@ -99,6 +107,8 @@ object Engine {
 
     fun stop() {
         running = false
+        cameraSuspended = false
+        keyCapture = null
         releaseAllPointers()
         tickExec?.shutdownNow(); tickExec = null
         macroExec?.shutdownNow(); macroExec = null
@@ -129,8 +139,29 @@ object Engine {
 
     /** Retorna true se a tecla foi consumida pelo mapeamento. */
     fun onKey(code: Int, down: Boolean): Boolean {
+        // Editor capturando tecla: apertou G, cria botão G; espaço, cria espaço.
+        keyCapture?.let { capture ->
+            if (down) {
+                keyCapture = null
+                capture(code)
+            }
+            return true
+        }
         val p = profile ?: return false
         if (!running) return false
+
+        // Tecla da Visão de jogo: suspende/libera a câmera (mouse livre com setinha).
+        val cameraNode = p.nodes.firstOrNull { it.type == NodeType.CAMERA }
+        if (cameraNode != null && code == cameraNode.suspendKeyCode) {
+            if (down && code !in heldKeys) setCameraSuspended(!cameraSuspended)
+            if (down) heldKeys.add(code) else heldKeys.remove(code)
+            return true
+        }
+        // Com a visão suspensa, clique do mouse toca onde a setinha está.
+        if (cameraSuspended && code < 0) {
+            if (down) pointerDown("cursor", cursorX, cursorY) else pointerUp("cursor")
+            return true
+        }
 
         // Suspender/digitar funciona mesmo suspenso (é como volta).
         val suspendNode = p.nodes.firstOrNull { it.type == NodeType.SUSPEND && it.keyCode == code }
@@ -166,8 +197,29 @@ object Engine {
 
     fun onMouseButton(code: Int, down: Boolean): Boolean = onKey(code, down)
 
+    fun setCameraSuspended(value: Boolean) {
+        if (cameraSuspended == value) return
+        cameraSuspended = value
+        if (value) {
+            pointerUp("cam")
+            camRecenterPending = false
+            if (cursorX < 0f) { cursorX = screenW / 2f; cursorY = screenH / 2f }
+        }
+        accumDx.set(0); accumDy.set(0)
+        onStateChanged?.invoke()
+        onCursorChanged?.invoke()
+    }
+
     fun onMouseDelta(dx: Int, dy: Int) {
         if (!running || suspended) return
+        if (cameraSuspended) {
+            // Setinha própria do mapeador anda pela tela.
+            if (cursorX < 0f) { cursorX = screenW / 2f; cursorY = screenH / 2f }
+            cursorX = (cursorX + dx * 1.4f).coerceIn(0f, screenW.toFloat())
+            cursorY = (cursorY + dy * 1.4f).coerceIn(0f, screenH.toFloat())
+            onCursorChanged?.invoke()
+            return
+        }
         // Limita picos: um delta absurdo (troca de dispositivo) não gira a câmera 360°.
         accumDx.addAndGet(dx.coerceIn(-600, 600))
         accumDy.addAndGet(dy.coerceIn(-600, 600))
@@ -281,6 +333,7 @@ object Engine {
     }
 
     private fun updateCamera() {
+        if (cameraSuspended) return
         val node = profile?.nodes?.firstOrNull { it.type == NodeType.CAMERA } ?: return
         val cx = node.x * screenW; val cy = node.y * screenH
         val radius = node.radiusDp * density
@@ -298,9 +351,12 @@ object Engine {
         if (dx == 0 && dy == 0 && !pointers.containsKey("cam")) return
 
         val ads = Keys.MOUSE_RIGHT in heldKeys
-        val sens = if (ads) settings.adsSensitivity else settings.mouseSensitivity
-        var moveX = dx * sens * if (settings.invertX) -1f else 1f
-        var moveY = dy * sens * if (settings.invertY) -1f else 1f
+        // Sensibilidade X/Y mora dentro da Visão de jogo (perfil).
+        val baseX = profile?.sensX ?: settings.mouseSensitivity
+        val baseY = profile?.sensY ?: settings.mouseSensitivity
+        val adsFactor = if (ads) settings.adsSensitivity / settings.mouseSensitivity.coerceAtLeast(0.1f) else 1f
+        var moveX = dx * baseX * adsFactor * if (settings.invertX) -1f else 1f
+        var moveY = dy * baseY * adsFactor * if (settings.invertY) -1f else 1f
         // Compensação de recuo: enquanto atira, puxa a câmera pra baixo.
         val firing = profile?.nodes?.any {
             it.type == NodeType.FIRE && it.keyCode in heldKeys

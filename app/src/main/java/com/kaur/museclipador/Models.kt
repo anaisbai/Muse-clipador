@@ -8,7 +8,7 @@ import java.util.UUID
 enum class NodeType(val label: String) {
     TOUCH("Toque"),
     JOYSTICK("Analógico"),
-    CAMERA("Mira / Câmera"),
+    CAMERA("Visão de jogo"),
     MACRO("Macro"),
     FIRE("Botão de tiro"),
     SUSPEND("Suspender / Digitar")
@@ -81,12 +81,15 @@ data class KeyNode(
     var x: Float = 0.5f,
     var y: Float = 0.5f,
     var radiusDp: Float = 34f,
-    var macroId: String? = null
+    var macroId: String? = null,
+    /** Só na Visão de jogo: tecla que suspende/libera a câmera (mouse livre). */
+    var suspendKeyCode: Int = KeyEvent.KEYCODE_ALT_LEFT
 ) {
     fun toJson() = JSONObject()
         .put("id", id).put("type", type.name).put("label", label)
         .put("keyCode", keyCode).put("x", x.toDouble()).put("y", y.toDouble())
         .put("radiusDp", radiusDp.toDouble()).put("macroId", macroId ?: JSONObject.NULL)
+        .put("suspendKeyCode", suspendKeyCode)
 
     companion object {
         fun fromJson(o: JSONObject) = KeyNode(
@@ -96,7 +99,8 @@ data class KeyNode(
             o.optInt("keyCode", KeyEvent.KEYCODE_F),
             o.optDouble("x", 0.5).toFloat(), o.optDouble("y", 0.5).toFloat(),
             o.optDouble("radiusDp", 34.0).toFloat(),
-            if (o.isNull("macroId")) null else o.optString("macroId").ifBlank { null }
+            if (o.isNull("macroId")) null else o.optString("macroId").ifBlank { null },
+            o.optInt("suspendKeyCode", KeyEvent.KEYCODE_ALT_LEFT)
         )
     }
 }
@@ -106,6 +110,9 @@ data class Profile(
     var name: String = "Novo jogo",
     var packageName: String = "",
     var opacity: Float = 0.85f,
+    /** Sensibilidade X/Y da Visão de jogo (dentro do perfil). */
+    var sensX: Float = 1.6f,
+    var sensY: Float = 1.6f,
     var nodes: MutableList<KeyNode> = mutableListOf(),
     var macros: MutableList<Macro> = mutableListOf()
 ) {
@@ -114,6 +121,7 @@ data class Profile(
     fun toJson() = JSONObject()
         .put("id", id).put("name", name).put("packageName", packageName)
         .put("opacity", opacity.toDouble())
+        .put("sensX", sensX.toDouble()).put("sensY", sensY.toDouble())
         .put("nodes", JSONArray().also { a -> nodes.forEach { a.put(it.toJson()) } })
         .put("macros", JSONArray().also { a -> macros.forEach { a.put(it.toJson()) } })
 
@@ -126,6 +134,8 @@ data class Profile(
                 o.optString("name", "Jogo"),
                 o.optString("packageName", ""),
                 o.optDouble("opacity", 0.85).toFloat(),
+                o.optDouble("sensX", 1.6).toFloat(),
+                o.optDouble("sensY", 1.6).toFloat(),
                 MutableList(nodesArr.length()) { KeyNode.fromJson(nodesArr.getJSONObject(it)) },
                 MutableList(macrosArr.length()) { Macro.fromJson(macrosArr.getJSONObject(it)) }
             )
@@ -147,7 +157,7 @@ data class Profile(
                 nodes = mutableListOf(
                     KeyNode(type = NodeType.JOYSTICK, label = "WASD", keyCode = KeyEvent.KEYCODE_W,
                         x = 0.16f, y = 0.72f, radiusDp = 64f),
-                    KeyNode(type = NodeType.CAMERA, label = "Câmera", keyCode = Keys.MOUSE_MOVE,
+                    KeyNode(type = NodeType.CAMERA, label = "Visão de jogo", keyCode = Keys.MOUSE_MOVE,
                         x = 0.62f, y = 0.45f, radiusDp = 90f),
                     KeyNode(type = NodeType.FIRE, label = "Atirar", keyCode = Keys.MOUSE_LEFT,
                         x = 0.80f, y = 0.58f, radiusDp = 44f),

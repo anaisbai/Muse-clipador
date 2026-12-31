@@ -85,6 +85,7 @@ class OverlayService : Service() {
     private var nodesView: NodesOverlayView? = null
     private var menu: View? = null
     private var editView: EditOverlayView? = null
+    private var cursorView: CursorOverlayView? = null
     private var editBar: View? = null
     private var editing = false
 
@@ -96,6 +97,7 @@ class OverlayService : Service() {
         startForeground(NOTIF_ID, buildNotification())
         Engine.start(this)
         Engine.onStateChanged = { refresh() }
+        Engine.onCursorChanged = { cursorView?.postInvalidate() }
         refresh()
     }
 
@@ -108,10 +110,10 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         Engine.stop()
-        listOf(ball, nodesView, menu, editView, editBar).forEach { v ->
+        listOf(ball, nodesView, menu, editView, editBar, cursorView).forEach { v ->
             v?.let { runCatching { wm.removeView(it) } }
         }
-        ball = null; nodesView = null; menu = null; editView = null; editBar = null
+        ball = null; nodesView = null; menu = null; editView = null; editBar = null; cursorView = null
         super.onDestroy()
     }
 
@@ -166,11 +168,30 @@ class OverlayService : Service() {
             toast("Mapeamento ativado no jogo")
             refresh()
         }
-        barButton("➕ Toque") {
-            profile.nodes.add(KeyNode(type = NodeType.TOUCH, label = "Toque",
-                keyCode = android.view.KeyEvent.KEYCODE_F, x = 0.5f, y = 0.5f))
-            view.invalidate()
+        barButton("➕ Tecla") {
+            toast("Aperte a tecla no teclado (ex.: G, espaço, F)…")
+            Engine.keyCapture = { code ->
+                profile.nodes.add(KeyNode(
+                    type = NodeType.TOUCH, label = Keys.name(code),
+                    keyCode = code, x = 0.5f, y = 0.5f
+                ))
+                view.post { view.invalidate() }
+                toast("Tecla ${Keys.name(code)} adicionada — arraste pra cima do botão do jogo")
+            }
         }
+        barButton("👁 Visão de jogo") {
+            val existing = profile.nodes.firstOrNull { it.type == NodeType.CAMERA }
+            if (existing != null) {
+                view.selected = existing
+                view.invalidate()
+                toast("Visão de jogo selecionada — Alt suspende/libera a câmera")
+            } else {
+                profile.nodes.add(KeyNode(type = NodeType.CAMERA, label = "Visão de jogo",
+                    keyCode = Keys.MOUSE_MOVE, x = 0.62f, y = 0.45f, radiusDp = 90f))
+                view.invalidate()
+            }
+        }
+        barButton("🎚 Sensibilidade XY") { showSensitivityPanel(profile, view) }
         barButton("🔫 Tiro") {
             profile.nodes.add(KeyNode(type = NodeType.FIRE, label = "Atirar",
                 keyCode = Keys.MOUSE_LEFT, x = 0.8f, y = 0.58f, radiusDp = 44f))
@@ -200,6 +221,37 @@ class OverlayService : Service() {
         toast("Arraste cada botão pra cima do botão do jogo")
     }
 
+    private fun showSensitivityPanel(profile: Profile, editView: EditOverlayView) {
+        val panel = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.VERTICAL
+            setPadding(32, 24, 32, 24)
+            background = Ui.roundedBg(Color.parseColor("#F0161C24"), 18f)
+        }
+        panel.addView(Ui.section(this, "👁 Visão de jogo — sensibilidade"))
+        panel.addView(Ui.slider(this, "Sensibilidade X", 0.1f, 5f, profile.sensX,
+            { String.format(java.util.Locale.US, "%.2f", it) }) { profile.sensX = it })
+        panel.addView(Ui.slider(this, "Sensibilidade Y", 0.1f, 5f, profile.sensY,
+            { String.format(java.util.Locale.US, "%.2f", it) }) { profile.sensY = it })
+        panel.addView(Ui.body(this,
+            "Tecla de suspender a visão: Alt esquerdo. Suspenso, o mouse vira " +
+            "a setinha do mapeador e o clique toca onde ela estiver."))
+        lateinit var params: WindowManager.LayoutParams
+        panel.addView(Ui.button(this, "✔ Pronto", primary = true) {
+            saveProfile(profile)
+            runCatching { wm.removeView(panel) }
+            editView.invalidate()
+        })
+        params = WindowManager.LayoutParams(
+            (340 * resources.displayMetrics.density).toInt(),
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.CENTER }
+        runCatching { wm.addView(panel, params) }
+    }
+
     private fun closeEditor() {
         editing = false
         editView?.let { runCatching { wm.removeView(it) } }; editView = null
@@ -221,6 +273,27 @@ class OverlayService : Service() {
 
     private fun refresh() {
         if (editing) return
+        // Setinha própria do mapeador quando a visão está suspensa.
+        if (Engine.running && Engine.cameraSuspended) {
+            if (cursorView == null) {
+                cursorView = CursorOverlayView(this).also { view ->
+                    val params = WindowManager.LayoutParams(
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        WindowManager.LayoutParams.MATCH_PARENT,
+                        overlayType(),
+                        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                            WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                        PixelFormat.TRANSLUCENT
+                    )
+                    runCatching { wm.addView(view, params) }
+                }
+            }
+            cursorView?.invalidate()
+        } else {
+            cursorView?.let { runCatching { wm.removeView(it) } }
+            cursorView = null
+        }
         val settings = Engine.settings
         // Componentes desenhados (não tocáveis: não roubam toque do jogo)
         if (settings.showNodesInGame && Engine.running) {
@@ -329,11 +402,7 @@ class OverlayService : Service() {
             toast(if (Engine.suspended) "Mapeamento suspenso — pode digitar" else "Mapeamento ativo")
             refresh()
         }
-        item("🎯 Editar sobre o jogo (ver HUD)") { showEditor() }
-        item("✏ Editar keymap (tela do app)") {
-            startActivity(Intent(ctx, EditorActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        }
+        item("🎯 Editar HUD") { showEditor() }
         item("⚙ Configurações do mouse") {
             startActivity(Intent(ctx, SettingsActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -534,4 +603,34 @@ class EditOverlayView(ctx: Context, private val profile: Profile) : View(ctx) {
     }
 
     override fun performClick(): Boolean = super.performClick()
+}
+
+/** Setinha própria do mapeador (cursor desenhado por nós, não o do Android). */
+class CursorOverlayView(ctx: Context) : View(ctx) {
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (!Engine.cameraSuspended) return
+        val x = if (Engine.cursorX < 0f) width / 2f else Engine.cursorX
+        val y = if (Engine.cursorY < 0f) height / 2f else Engine.cursorY
+        val s = 26f * resources.displayMetrics.density
+        val path = android.graphics.Path().apply {
+            moveTo(x, y)
+            lineTo(x, y + s)
+            lineTo(x + s * 0.32f, y + s * 0.72f)
+            lineTo(x + s * 0.52f, y + s * 1.05f)
+            lineTo(x + s * 0.68f, y + s * 0.95f)
+            lineTo(x + s * 0.48f, y + s * 0.62f)
+            lineTo(x + s * 0.78f, y + s * 0.62f)
+            close()
+        }
+        paint.style = Paint.Style.FILL
+        paint.color = Color.parseColor("#FF7A1A")
+        canvas.drawPath(path, paint)
+        paint.style = Paint.Style.STROKE
+        paint.strokeWidth = 3f
+        paint.color = Color.WHITE
+        canvas.drawPath(path, paint)
+    }
 }

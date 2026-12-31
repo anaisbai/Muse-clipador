@@ -24,6 +24,22 @@ class SettingsActivity : Activity() {
         column.addView(Ui.slider(this, "Sensibilidade do mouse", 0.1f, 5f, s.mouseSensitivity, ::fmt) {
             s.mouseSensitivity = it; save()
         })
+        val profileSens = Store.activeProfile(this)
+        column.addView(Ui.slider(this, "Visão de jogo — sensibilidade X", 0.1f, 5f, profileSens.sensX, ::fmt) { value ->
+            val profiles = Store.loadProfiles(this)
+            profiles.firstOrNull { it.id == profileSens.id }?.sensX = value
+            Store.saveProfiles(this, profiles)
+            Engine.reload(this)
+        })
+        column.addView(Ui.slider(this, "Visão de jogo — sensibilidade Y", 0.1f, 5f, profileSens.sensY, ::fmt) { value ->
+            val profiles = Store.loadProfiles(this)
+            profiles.firstOrNull { it.id == profileSens.id }?.sensY = value
+            Store.saveProfiles(this, profiles)
+            Engine.reload(this)
+        })
+        column.addView(Ui.body(this,
+            "Alt esquerdo suspende/libera a Visão de jogo: suspenso, o mouse vira " +
+            "a setinha do mapeador e o clique toca onde ela estiver."))
         column.addView(Ui.slider(this, "Sensibilidade com mira (ADS)", 0.1f, 5f, s.adsSensitivity, ::fmt) {
             s.adsSensitivity = it; save()
         })

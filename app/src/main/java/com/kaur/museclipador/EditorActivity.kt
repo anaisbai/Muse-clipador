@@ -46,9 +46,21 @@ class EditorActivity : Activity() {
             })
         }
         barButton("💾 Salvar") { save(); toast("Keymap “${profile.name}” salvo") }
-        barButton("➕ Toque") { addNode(NodeType.TOUCH) }
+        barButton("➕ Tecla") {
+            toast("Aperte a tecla no teclado (ex.: G, espaço, F)…")
+            Engine.keyCapture = { code ->
+                runOnUiThread {
+                    val node = KeyNode(type = NodeType.TOUCH, label = Keys.name(code),
+                        keyCode = code, x = 0.5f, y = 0.5f)
+                    profile.nodes.add(node)
+                    selected = node
+                    canvas.invalidate()
+                    toast("Tecla ${Keys.name(code)} adicionada")
+                }
+            }
+        }
         barButton("🕹 Analógico") { addNode(NodeType.JOYSTICK) }
-        barButton("🎥 Câmera") { addNode(NodeType.CAMERA) }
+        barButton("👁 Visão de jogo") { addNode(NodeType.CAMERA) }
         barButton("🔫 Tiro") { addNode(NodeType.FIRE) }
         barButton("⚡ Macro") { addNode(NodeType.MACRO) }
         barButton("⏸ Suspender") { addNode(NodeType.SUSPEND) }
@@ -75,6 +87,15 @@ class EditorActivity : Activity() {
         toast("Arraste os componentes. Toque num deles para selecionar.")
     }
 
+    override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent?): Boolean {
+        Engine.keyCapture?.let { capture ->
+            Engine.keyCapture = null
+            capture(keyCode)
+            return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
     private fun save() {
         val index = profiles.indexOfFirst { it.id == profile.id }
         if (index >= 0) profiles[index] = profile else profiles.add(profile)
@@ -88,7 +109,7 @@ class EditorActivity : Activity() {
         val node = when (type) {
             NodeType.JOYSTICK -> KeyNode(type = type, label = "Analógico",
                 keyCode = android.view.KeyEvent.KEYCODE_W, x = 0.16f, y = 0.72f, radiusDp = 64f)
-            NodeType.CAMERA -> KeyNode(type = type, label = "Câmera",
+            NodeType.CAMERA -> KeyNode(type = type, label = "Visão de jogo",
                 keyCode = Keys.MOUSE_MOVE, x = 0.62f, y = 0.45f, radiusDp = 90f)
             NodeType.FIRE -> KeyNode(type = type, label = "Atirar",
                 keyCode = Keys.MOUSE_LEFT, x = 0.80f, y = 0.58f, radiusDp = 44f)
