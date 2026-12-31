@@ -35,6 +35,28 @@ class ActivationActivity : Activity() {
             "Com ativação ADB, o mouse controla a câmera com multitouch real e menor latência, " +
             "igual aos mapeadores comerciais. Nenhum método precisa de ROOT."))
 
+        column.addView(Ui.section(this, "⚡ Ativação pelo Shizuku (recomendada)"))
+        column.addView(Ui.body(this,
+            "Se você já usa o Shizuku, é o jeito mais fácil: sem cabo, sem PC e sem ROOT " +
+            "(quando o Shizuku roda como shell). Abra o Shizuku, inicie o serviço dele e " +
+            "toque no botão abaixo — ele pede sua autorização e sobe o servidor do mapeador.\n\n" +
+            "Status: " + when {
+                ServerLink.connected -> "🟢 servidor conectado"
+                ShizukuActivator.hasPermission() ->
+                    "🟡 Shizuku autorizado (${ShizukuActivator.uidLabel()}), servidor parado"
+                ShizukuActivator.isAvailable() -> "🟡 Shizuku rodando, falta autorizar"
+                else -> "🔴 Shizuku não está rodando"
+            }))
+        column.addView(Ui.button(this, "⚡ Ativar pelo Shizuku", primary = true) {
+            toast(ShizukuActivator.activate(this))
+            column.postDelayed({ recreate() }, 2500)
+        })
+        column.addView(Ui.button(this, "Abrir app Shizuku") {
+            val launch = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+            if (launch != null) startActivity(launch)
+            else toast("Shizuku não instalado — baixe na Play Store")
+        })
+
         column.addView(Ui.section(this, "1) Ativação com fio (OTG / cabo)"))
         column.addView(Ui.body(this,
             "1. Ative Opções do desenvolvedor → Depuração USB.\n" +

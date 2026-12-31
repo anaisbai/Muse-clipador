@@ -84,6 +84,9 @@ class OverlayService : Service() {
     private var ball: View? = null
     private var nodesView: NodesOverlayView? = null
     private var menu: View? = null
+    private var editView: EditOverlayView? = null
+    private var editBar: View? = null
+    private var editing = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -99,17 +102,116 @@ class OverlayService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         Engine.reload(this)
         if (!Engine.running) Engine.start(this)
-        refresh()
+        if (intent?.getStringExtra(EXTRA_MODE) == MODE_EDIT) showEditor() else refresh()
         return START_STICKY
     }
 
     override fun onDestroy() {
         Engine.stop()
-        listOf(ball, nodesView, menu).forEach { v ->
+        listOf(ball, nodesView, menu, editView, editBar).forEach { v ->
             v?.let { runCatching { wm.removeView(it) } }
         }
-        ball = null; nodesView = null; menu = null
+        ball = null; nodesView = null; menu = null; editView = null; editBar = null
         super.onDestroy()
+    }
+
+    /**
+     * Editor flutuante POR CIMA do jogo: fundo transparente, então você vê o
+     * HUD do Free Fire (ou outro jogo) atrás e arrasta cada botão do
+     * mapeador exatamente pra cima do botão do jogo.
+     */
+    private fun showEditor() {
+        if (editing) return
+        editing = true
+        Engine.setSuspended(true) // não dispara toques enquanto edita
+        menu?.let { runCatching { wm.removeView(it) } }; menu = null
+        nodesView?.let { runCatching { wm.removeView(it) } }; nodesView = null
+        ball?.let { runCatching { wm.removeView(it) } }; ball = null
+
+        val profile = Store.activeProfile(this)
+        val view = EditOverlayView(this, profile)
+        editView = view
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        runCatching { wm.addView(view, params) }
+
+        // Barra superior do editor
+        val bar = android.widget.HorizontalScrollView(this).apply {
+            setBackgroundColor(Color.parseColor("#E6161C24"))
+        }
+        val row = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            setPadding(16, 12, 16, 12)
+        }
+        fun barButton(label: String, action: () -> Unit) {
+            row.addView(Ui.button(this, label) { action() }.apply {
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT,
+                    android.widget.LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { rightMargin = Ui.dp(this@OverlayService, 8) }
+            })
+        }
+        barButton("💾 Salvar") { saveProfile(profile); toast("Keymap salvo") }
+        barButton("▶ Salvar e ativar") {
+            saveProfile(profile)
+            closeEditor()
+            Engine.reload(this)
+            Engine.setSuspended(false)
+            toast("Mapeamento ativado no jogo")
+            refresh()
+        }
+        barButton("➕ Toque") {
+            profile.nodes.add(KeyNode(type = NodeType.TOUCH, label = "Toque",
+                keyCode = android.view.KeyEvent.KEYCODE_F, x = 0.5f, y = 0.5f))
+            view.invalidate()
+        }
+        barButton("🔫 Tiro") {
+            profile.nodes.add(KeyNode(type = NodeType.FIRE, label = "Atirar",
+                keyCode = Keys.MOUSE_LEFT, x = 0.8f, y = 0.58f, radiusDp = 44f))
+            view.invalidate()
+        }
+        barButton("🗑 Excluir selecionado") {
+            view.selected?.let { profile.nodes.remove(it); view.selected = null; view.invalidate() }
+                ?: toast("Toque num botão primeiro")
+        }
+        barButton("✖ Fechar") {
+            saveProfile(profile)
+            closeEditor()
+            Engine.setSuspended(false)
+            refresh()
+        }
+        bar.addView(row)
+        editBar = bar
+        val barParams = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply { gravity = Gravity.TOP or Gravity.START }
+        runCatching { wm.addView(bar, barParams) }
+        toast("Arraste cada botão pra cima do botão do jogo")
+    }
+
+    private fun closeEditor() {
+        editing = false
+        editView?.let { runCatching { wm.removeView(it) } }; editView = null
+        editBar?.let { runCatching { wm.removeView(it) } }; editBar = null
+    }
+
+    private fun saveProfile(profile: Profile) {
+        val profiles = Store.loadProfiles(this)
+        val index = profiles.indexOfFirst { it.id == profile.id }
+        if (index >= 0) profiles[index] = profile else profiles.add(profile)
+        Store.saveProfiles(this, profiles)
+        Store.setActiveProfileId(this, profile.id)
     }
 
     private fun overlayType(): Int =
@@ -118,6 +220,7 @@ class OverlayService : Service() {
         else @Suppress("DEPRECATION") WindowManager.LayoutParams.TYPE_PHONE
 
     private fun refresh() {
+        if (editing) return
         val settings = Engine.settings
         // Componentes desenhados (não tocáveis: não roubam toque do jogo)
         if (settings.showNodesInGame && Engine.running) {
@@ -226,7 +329,8 @@ class OverlayService : Service() {
             toast(if (Engine.suspended) "Mapeamento suspenso — pode digitar" else "Mapeamento ativo")
             refresh()
         }
-        item("🎯 Editar keymap") {
+        item("🎯 Editar sobre o jogo (ver HUD)") { showEditor() }
+        item("✏ Editar keymap (tela do app)") {
             startActivity(Intent(ctx, EditorActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
@@ -283,9 +387,19 @@ class OverlayService : Service() {
 
     companion object {
         private const val NOTIF_ID = 42
+        const val EXTRA_MODE = "mode"
+        const val MODE_EDIT = "edit"
 
         fun start(ctx: Context) {
             val intent = Intent(ctx, OverlayService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(intent)
+            else ctx.startService(intent)
+        }
+
+        /** Abre o editor flutuante por cima do jogo (HUD do jogo visível atrás). */
+        fun startEdit(ctx: Context) {
+            val intent = Intent(ctx, OverlayService::class.java)
+                .putExtra(EXTRA_MODE, MODE_EDIT)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) ctx.startForegroundService(intent)
             else ctx.startService(intent)
         }
@@ -340,4 +454,84 @@ class NodesOverlayView(ctx: Context) : View(ctx) {
             canvas.drawText("⏸ SUSPENSO — digitação normal", width / 2f, 64f * Engine.density, textPaint)
         }
     }
+}
+
+/**
+ * Tela do editor sobre o jogo: quase transparente (dá pra ver o HUD do jogo
+ * atrás), componentes arrastáveis com o dedo/mouse.
+ */
+class EditOverlayView(ctx: Context, private val profile: Profile) : View(ctx) {
+    var selected: KeyNode? = null
+    private var dragging: KeyNode? = null
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        textAlign = Paint.Align.CENTER
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        // Véu bem leve: marca que está editando sem esconder o jogo.
+        canvas.drawColor(Color.parseColor("#14000000"))
+        val density = resources.displayMetrics.density
+        for (node in profile.nodes) {
+            val cx = node.x * width
+            val cy = node.y * height
+            val r = node.radiusDp * density
+            val color = when (node.type) {
+                NodeType.FIRE -> Color.parseColor("#FF3B30")
+                NodeType.CAMERA -> Color.parseColor("#34C759")
+                NodeType.JOYSTICK -> Color.parseColor("#0A84FF")
+                NodeType.MACRO -> Color.parseColor("#BF5AF2")
+                NodeType.SUSPEND -> Color.parseColor("#F5A623")
+                NodeType.TOUCH -> Color.parseColor("#FF7A1A")
+            }
+            paint.style = Paint.Style.FILL
+            paint.color = color
+            paint.alpha = 70
+            canvas.drawCircle(cx, cy, r, paint)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = if (node == selected) 7f else 4f
+            paint.alpha = 255
+            canvas.drawCircle(cx, cy, r, paint)
+            // Cruz no centro: é o ponto exato do toque.
+            canvas.drawLine(cx - 14f, cy, cx + 14f, cy, paint)
+            canvas.drawLine(cx, cy - 14f, cx, cy + 14f, paint)
+            textPaint.textSize = 13f * density
+            canvas.drawText(node.label, cx, cy - r - 8f, textPaint)
+            textPaint.textSize = 10f * density
+            canvas.drawText(Keys.name(node.keyCode), cx, cy + r + 16f * density, textPaint)
+        }
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.action) {
+            MotionEvent.ACTION_DOWN -> {
+                val density = resources.displayMetrics.density
+                dragging = profile.nodes.asReversed().firstOrNull { node ->
+                    hypot(event.x - node.x * width, event.y - node.y * height) <=
+                        node.radiusDp * density + 28f
+                }
+                selected = dragging
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                dragging?.let {
+                    it.x = (event.x / width).coerceIn(0.02f, 0.98f)
+                    it.y = (event.y / height).coerceIn(0.02f, 0.98f)
+                    invalidate()
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                dragging = null
+                performClick()
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    override fun performClick(): Boolean = super.performClick()
 }

@@ -11,8 +11,8 @@ android {
         applicationId = "com.kaur.museclipador"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
     }
 
     buildTypes {
@@ -28,9 +28,19 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+    buildFeatures {
+        aidl = true
+    }
+    sourceSets {
+        getByName("main") {
+            // Servidor de ativação compartilhado com o build do server.dex.
+            java.srcDirs("src/main/java", "../server")
+        }
+    }
 }
 
 dependencies {
-    // Sem dependências externas: só Android SDK + Kotlin stdlib.
-    // Isso reduz tamanho, lag e pontos de quebra.
+    // Ativação via Shizuku (opcional em tempo de execução).
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
 }

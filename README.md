@@ -24,6 +24,10 @@ Dois motores de injeção, o app escolhe o melhor disponível:
   **Sorteio/Loteria**, **Configurações**, **Ativação** e **Tutorial**
 - Bolinha flutuante dentro do jogo com menu rápido (suspender/digitar,
   editar keymap, configurações, parar)
+- Editor flutuante **sobre o jogo**: fundo transparente, você vê o HUD do
+  jogo atrás e arrasta cada botão do mapeador pra cima do botão do jogo,
+  com Salvar e Ativar direto de lá
+- Ativação pelo **Shizuku**, além de cabo OTG e depuração sem fio
 - Editor visual de keymap (arrastar e soltar), componentes:
   Toque, Analógico, Mira/Câmera, Macro, Botão de tiro, Suspender/Digitar
 - Perfis por jogo (Free Fire e PUBG Mobile pré-configurados),

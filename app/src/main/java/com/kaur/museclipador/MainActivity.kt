@@ -42,8 +42,14 @@ class MainActivity : Activity() {
             MapperAccessibilityService.instance != null, "ativa", "ative nas configurações"
         ))
         card.addView(Ui.statusLine(
-            this, "Servidor ADB (mouse/câmera)",
+            this, "Servidor ADB/Shizuku (mouse/câmera)",
             ServerLink.connected, "conectado — menor latência", "opcional, veja Ativação"
+        ))
+        card.addView(Ui.statusLine(
+            this, "Shizuku",
+            ShizukuActivator.isAvailable(),
+            if (ShizukuActivator.hasPermission()) "autorizado" else "rodando, falta autorizar",
+            "não está rodando"
         ))
         card.addView(Ui.statusLine(
             this, "Mapeamento", Engine.running && !Engine.suspended,
@@ -68,7 +74,18 @@ class MainActivity : Activity() {
 
         column.addView(Ui.section(this, "Jogo selecionado: ${active.name}"))
         column.addView(Ui.button(this, "▶  Iniciar Jogo", primary = true) { startGame(active) })
-        column.addView(Ui.button(this, "🎯  Editar mapeamento (keymap)") {
+        column.addView(Ui.button(this, "🎯  Editar sobre o jogo (ver o HUD)") {
+            if (!canOverlay()) {
+                toast("Permita a sobreposição primeiro (bolinha flutuante)")
+            } else {
+                Store.setActiveProfileId(this, active.id)
+                OverlayService.startEdit(this)
+                val launch = packageManager.getLaunchIntentForPackage(active.packageName)
+                if (launch != null) startActivity(launch)
+                else toast("Abra o jogo manualmente — o editor já está por cima")
+            }
+        })
+        column.addView(Ui.button(this, "✏  Editar mapeamento (tela do app)") {
             startActivity(Intent(this, EditorActivity::class.java))
         })
         if (Engine.running) {

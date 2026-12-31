@@ -49,6 +49,23 @@ public final class ServerMain {
         new ServerMain().run();
     }
 
+    private static volatile boolean started = false;
+
+    /** Usado pela ativação via Shizuku (serviço do usuário). */
+    public static void startInThread() {
+        if (started) return;
+        started = true;
+        Thread t = new Thread(() -> {
+            try {
+                new ServerMain().run();
+            } catch (Exception e) {
+                started = false;
+            }
+        }, "muse-server");
+        t.setDaemon(true);
+        t.start();
+    }
+
     private void run() throws Exception {
         startInputReaders();
         ServerSocket server = new ServerSocket(PORT);
