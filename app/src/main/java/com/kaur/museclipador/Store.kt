@@ -47,6 +47,12 @@ object Store {
 
     fun loadSettings(ctx: Context): AppSettings {
         val p = prefs(ctx)
+        // Migração v1.8: cursor é clicou-mostra/clicou-some, mesmo se a
+        // versão antiga salvou "segurar" no aparelho.
+        if (!p.getBoolean("cursorToggleMigrated", false)) {
+            p.edit().putBoolean("holdToShowCursor", false)
+                .putBoolean("cursorToggleMigrated", true).apply()
+        }
         return AppSettings(
             mouseSensitivity = p.getFloat("mouseSensitivity", 1.6f),
             adsSensitivity = p.getFloat("adsSensitivity", 0.9f),

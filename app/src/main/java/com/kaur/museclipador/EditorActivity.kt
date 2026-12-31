@@ -116,7 +116,7 @@ class EditorActivity : Activity() {
         }
         val node = when (type) {
             NodeType.JOYSTICK -> KeyNode(type = type, label = "Analógico",
-                keyCode = android.view.KeyEvent.KEYCODE_W, x = 0.16f, y = 0.72f, radiusDp = 64f)
+                keyCode = android.view.KeyEvent.KEYCODE_W, x = 0.16f, y = 0.72f, radiusDp = 82f)
             NodeType.CAMERA -> KeyNode(type = type, label = "Visão de jogo",
                 keyCode = Keys.MOUSE_MOVE, x = 0.62f, y = 0.45f, radiusDp = 90f)
             NodeType.FIRE -> KeyNode(type = type, label = "Atirar",

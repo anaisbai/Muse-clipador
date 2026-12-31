@@ -221,7 +221,8 @@ object Engine {
             return true
         }
         // Com a visão suspensa, clique do mouse toca onde a setinha está.
-        if (cameraSuspended && code < 0) {
+        if (cameraSuspended && code == Keys.MOUSE_LEFT && !suspended) {
+            if (cursorX < 0f) { cursorX = screenW / 2f; cursorY = screenH / 2f }
             if (down) pointerDown("cursor", cursorX, cursorY) else pointerUp("cursor")
             return true
         }

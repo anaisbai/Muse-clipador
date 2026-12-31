@@ -347,11 +347,14 @@ class OverlayService : Service() {
         val cameraNode = profile.nodes.firstOrNull { it.type == NodeType.CAMERA }
         panel.addView(Ui.section(this, "👁 Visão de jogo"))
         panel.addView(Ui.button(this,
-            "SEGURE PARA MOSTRAR O CURSOR: ${cameraNode?.let { Keys.name(it.suspendKeyCode) } ?: "Alt"}") {
+            if (settings.holdToShowCursor)
+                "SEGURE PARA MOSTRAR O CURSOR: ${cameraNode?.let { Keys.name(it.suspendKeyCode) } ?: "Alt"}"
+            else
+                "MOSTRAR/ESCONDER CURSOR (clique): ${cameraNode?.let { Keys.name(it.suspendKeyCode) } ?: "Alt"}") {
             toast("Aperte a tecla que vai mostrar o cursor…")
             Engine.armKeyCapture { code ->
                 cameraNode?.suspendKeyCode = code
-                panel.post { toast("Cursor agora é ${Keys.name(code)} (segure pra mostrar)") }
+                panel.post { toast("Cursor agora é ${Keys.name(code)} — clicou mostra, clicou some") }
             }
         })
         panel.addView(Ui.slider(this, "X", 1f, 100f, profile.sensX * 20f,
@@ -382,6 +385,7 @@ class OverlayService : Service() {
         lateinit var params: WindowManager.LayoutParams
         panel.addView(Ui.button(this, "✔ Pronto", primary = true) {
             saveProfile(profile)
+            Engine.reload(this)
             runCatching { wm.removeView(panel) }
             sensitivityPanel = null
             editView.invalidate()
