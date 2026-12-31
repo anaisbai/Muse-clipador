@@ -23,6 +23,10 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.MuseClipador">
 
+        <meta-data
+            android:name="moe.shizuku.client.V3_SUPPORT"
+            android:value="true" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"
