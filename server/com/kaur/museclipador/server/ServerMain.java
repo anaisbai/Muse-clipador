@@ -1,0 +1,263 @@
+package com.kaur.museclipador.server;
+
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.lang.reflect.Method;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.util.HashMap;
+import java.util.Map;
+
+/**
+ * Servidor de ativação sem ROOT.
+ *
+ * Roda como usuário shell via:
+ *   CLASSPATH=/data/local/tmp/muse-server.dex app_process /system/bin \
+ *       com.kaur.museclipador.server.ServerMain
+ *
+ * O usuário shell tem permissão de injetar eventos de entrada, então este
+ * processo consegue:
+ *  - ler teclado/mouse físicos de /dev/input/event* (evdev) e mandar pro app;
+ *  - receber comandos de toque do app e injetar MotionEvents multitouch
+ *    reais de touchscreen (InputManager.injectInputEvent via reflexão).
+ *
+ * Protocolo (linhas de texto, localhost:27183):
+ *   servidor -> app:  KEY <evdev> <0|1> | REL <dx> <dy> | BTN <evdev> <0|1> | SCROLL <n>
+ *   app -> servidor:  D <id> <x> <y> | M <id> <x> <y> | U <id> <x> <y> | R (soltar todos)
+ */
+public final class ServerMain {
+    private static final int PORT = 27183;
+
+    // evdev: tipos e códigos
+    private static final int EV_KEY = 0x01;
+    private static final int EV_REL = 0x02;
+    private static final int REL_X = 0x00;
+    private static final int REL_Y = 0x01;
+    private static final int REL_WHEEL = 0x08;
+    private static final int BTN_MOUSE = 0x110;
+
+    private volatile BufferedWriter toApp;
+    private final TouchInjector injector = new TouchInjector();
+
+    public static void main(String[] args) throws Exception {
+        new ServerMain().run();
+    }
+
+    private void run() throws Exception {
+        startInputReaders();
+        ServerSocket server = new ServerSocket(PORT);
+        System.out.println("Muse Clipador server ouvindo em " + PORT);
+        while (true) {
+            Socket client = server.accept();
+            client.setTcpNoDelay(true);
+            toApp = new BufferedWriter(new OutputStreamWriter(client.getOutputStream()));
+            BufferedReader fromApp = new BufferedReader(
+                    new InputStreamReader(client.getInputStream()));
+            try {
+                String line;
+                while ((line = fromApp.readLine()) != null) {
+                    handleCommand(line.trim());
+                }
+            } catch (Exception ignored) {
+            } finally {
+                injector.releaseAll();
+                toApp = null;
+                try { client.close(); } catch (Exception ignored) {}
+            }
+        }
+    }
+
+    private void handleCommand(String line) {
+        if (line.isEmpty()) return;
+        String[] p = line.split(" ");
+        try {
+            switch (p[0]) {
+                case "D":
+                    injector.down(Integer.parseInt(p[1]),
+                            Float.parseFloat(p[2]), Float.parseFloat(p[3]));
+                    break;
+                case "M":
+                    injector.move(Integer.parseInt(p[1]),
+                            Float.parseFloat(p[2]), Float.parseFloat(p[3]));
+                    break;
+                case "U":
+                    injector.up(Integer.parseInt(p[1]));
+                    break;
+                case "R":
+                    injector.releaseAll();
+                    break;
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private synchronized void send(String line) {
+        BufferedWriter w = toApp;
+        if (w == null) return;
+        try {
+            w.write(line);
+            w.write('\n');
+            w.flush();
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Uma thread por /dev/input/event*: teclado e mouse aparecem como dispositivos separados. */
+    private void startInputReaders() {
+        File dir = new File("/dev/input");
+        File[] devices = dir.listFiles((d, name) -> name.startsWith("event"));
+        if (devices == null) return;
+        for (File device : devices) {
+            Thread t = new Thread(() -> readDevice(device), "input-" + device.getName());
+            t.setDaemon(true);
+            t.start();
+        }
+    }
+
+    private void readDevice(File device) {
+        // struct input_event (64-bit): timeval(16) + type(2) + code(2) + value(4) = 24 bytes
+        byte[] buffer = new byte[24];
+        int pendingDx = 0;
+        int pendingDy = 0;
+        try (FileInputStream in = new FileInputStream(device)) {
+            while (true) {
+                int read = 0;
+                while (read < buffer.length) {
+                    int n = in.read(buffer, read, buffer.length - read);
+                    if (n < 0) return;
+                    read += n;
+                }
+                ByteBuffer bb = ByteBuffer.wrap(buffer).order(ByteOrder.LITTLE_ENDIAN);
+                int type = bb.getShort(16) & 0xFFFF;
+                int code = bb.getShort(18) & 0xFFFF;
+                int value = bb.getInt(20);
+                if (type == EV_REL) {
+                    if (code == REL_X) pendingDx += value;
+                    else if (code == REL_Y) pendingDy += value;
+                    else if (code == REL_WHEEL && value != 0) send("SCROLL " + value);
+                } else if (type == 0) { // EV_SYN: fim do pacote — manda o delta acumulado junto
+                    if (pendingDx != 0 || pendingDy != 0) {
+                        send("REL " + pendingDx + " " + pendingDy);
+                        pendingDx = 0;
+                        pendingDy = 0;
+                    }
+                } else if (type == EV_KEY && value != 2) { // ignora auto-repeat
+                    if (code >= BTN_MOUSE && code <= BTN_MOUSE + 8) {
+                        send("BTN " + code + " " + (value == 0 ? 0 : 1));
+                    } else {
+                        send("KEY " + code + " " + (value == 0 ? 0 : 1));
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // Sem permissão neste dispositivo (ex.: touchscreen) — os outros continuam.
+        }
+    }
+
+    /**
+     * Injeção multitouch via InputManager (API oculta, acessível ao shell).
+     * Mantém o estado de todos os dedos e monta um MotionEvent completo a
+     * cada mudança, com pointer ids estáveis — analógico, câmera e tiro
+     * simultâneos sem um cancelar o outro.
+     */
+    static final class TouchInjector {
+        private final Map<Integer, float[]> pointers = new HashMap<>();
+        private long downTime = 0;
+        private Object inputManager;
+        private Method injectMethod;
+
+        TouchInjector() {
+            try {
+                Class<?> cls = Class.forName("android.hardware.input.InputManager");
+                Method getInstance = cls.getMethod("getInstance");
+                inputManager = getInstance.invoke(null);
+                injectMethod = cls.getMethod("injectInputEvent",
+                        android.view.InputEvent.class, int.class);
+            } catch (Exception e) {
+                System.out.println("InputManager indisponível: " + e);
+            }
+        }
+
+        synchronized void down(int id, float x, float y) {
+            boolean first = pointers.isEmpty();
+            pointers.put(id, new float[]{x, y});
+            if (first) downTime = android.os.SystemClock.uptimeMillis();
+            dispatch(first
+                    ? android.view.MotionEvent.ACTION_DOWN
+                    : android.view.MotionEvent.ACTION_POINTER_DOWN, id);
+        }
+
+        synchronized void move(int id, float x, float y) {
+            float[] p = pointers.get(id);
+            if (p == null) {
+                down(id, x, y);
+                return;
+            }
+            p[0] = x;
+            p[1] = y;
+            dispatch(android.view.MotionEvent.ACTION_MOVE, id);
+        }
+
+        synchronized void up(int id) {
+            if (!pointers.containsKey(id)) return;
+            boolean last = pointers.size() == 1;
+            dispatch(last
+                    ? android.view.MotionEvent.ACTION_UP
+                    : android.view.MotionEvent.ACTION_POINTER_UP, id);
+            pointers.remove(id);
+        }
+
+        synchronized void releaseAll() {
+            if (pointers.isEmpty()) return;
+            dispatch(android.view.MotionEvent.ACTION_CANCEL, -1);
+            pointers.clear();
+        }
+
+        private void dispatch(int action, int actionId) {
+            if (inputManager == null || pointers.isEmpty()) return;
+            int count = pointers.size();
+            android.view.MotionEvent.PointerProperties[] props =
+                    new android.view.MotionEvent.PointerProperties[count];
+            android.view.MotionEvent.PointerCoords[] coords =
+                    new android.view.MotionEvent.PointerCoords[count];
+            int index = 0;
+            int actionIndex = 0;
+            for (Map.Entry<Integer, float[]> e : pointers.entrySet()) {
+                props[index] = new android.view.MotionEvent.PointerProperties();
+                props[index].id = e.getKey();
+                props[index].toolType = android.view.MotionEvent.TOOL_TYPE_FINGER;
+                coords[index] = new android.view.MotionEvent.PointerCoords();
+                coords[index].x = e.getValue()[0];
+                coords[index].y = e.getValue()[1];
+                coords[index].pressure = 1f;
+                coords[index].size = 1f;
+                if (e.getKey() == actionId) actionIndex = index;
+                index++;
+            }
+            int fullAction = action;
+            if (action == android.view.MotionEvent.ACTION_POINTER_DOWN
+                    || action == android.view.MotionEvent.ACTION_POINTER_UP) {
+                fullAction = action | (actionIndex
+                        << android.view.MotionEvent.ACTION_POINTER_INDEX_SHIFT);
+            }
+            long now = android.os.SystemClock.uptimeMillis();
+            android.view.MotionEvent event = android.view.MotionEvent.obtain(
+                    downTime == 0 ? now : downTime, now, fullAction, count,
+                    props, coords, 0, 0, 1f, 1f, 0, 0,
+                    android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
+            try {
+                // 0 = INJECT_INPUT_EVENT_MODE_ASYNC (não bloqueia o tick)
+                injectMethod.invoke(inputManager, event, 0);
+            } catch (Exception ignored) {
+            } finally {
+                event.recycle();
+            }
+        }
+    }
+}

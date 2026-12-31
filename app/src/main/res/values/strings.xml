@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Muse Clipador</string>
+    <string name="accessibility_label">Muse Clipador — mapeador</string>
+    <string name="accessibility_description">Lê teclado e mouse e converte em toques na tela (câmera, analógico, tiro e macros) sem ROOT.</string>
+</resources>
