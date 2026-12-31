@@ -84,7 +84,7 @@ data class KeyNode(
     var radiusDp: Float = 34f,
     var macroId: String? = null,
     /** Só na Visão de jogo: tecla que suspende/libera a câmera (mouse livre). */
-    var suspendKeyCode: Int = KeyEvent.KEYCODE_ALT_LEFT,
+    var suspendKeyCode: Int = KeyEvent.KEYCODE_X,
     /** 0 segurar, 1 toque ao apertar, 2 toque ao segurar longo. */
     var touchMode: Int = 0,
     /** Multiply: repetir o toque enquanto segura (ms, 0 = desligado). */
@@ -106,7 +106,7 @@ data class KeyNode(
             o.optDouble("x", 0.5).toFloat(), o.optDouble("y", 0.5).toFloat(),
             o.optDouble("radiusDp", 34.0).toFloat(),
             if (o.isNull("macroId")) null else o.optString("macroId").ifBlank { null },
-            o.optInt("suspendKeyCode", KeyEvent.KEYCODE_ALT_LEFT),
+            o.optInt("suspendKeyCode", KeyEvent.KEYCODE_X),
             o.optInt("touchMode", 0),
             o.optLong("repeatMs", 0)
         )

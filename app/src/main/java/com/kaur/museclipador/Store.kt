@@ -20,10 +20,24 @@ object Store {
             saveProfiles(ctx, defaults)
             return defaults
         }
-        return runCatching {
+        val profiles = runCatching {
             val arr = JSONArray(f.readText())
             MutableList(arr.length()) { Profile.fromJson(arr.getJSONObject(it)) }
         }.getOrElse { mutableListOf(Profile.default("Free Fire", "com.dts.freefireth")) }
+        // Migração: suspender padrão vira X (era Alt), uma vez só.
+        val p = prefs(ctx)
+        if (!p.getBoolean("suspendKeyXMigrated", false)) {
+            profiles.forEach { profile ->
+                profile.nodes.forEach { node ->
+                    if (node.suspendKeyCode == android.view.KeyEvent.KEYCODE_ALT_LEFT) {
+                        node.suspendKeyCode = android.view.KeyEvent.KEYCODE_X
+                    }
+                }
+            }
+            saveProfiles(ctx, profiles)
+            p.edit().putBoolean("suspendKeyXMigrated", true).apply()
+        }
+        return profiles
     }
 
     fun saveProfiles(ctx: Context, profiles: List<Profile>) {
