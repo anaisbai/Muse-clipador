@@ -29,6 +29,8 @@ object ShizukuActivator {
     @Volatile var serviceRunning = false
         private set
     var onStatusChanged: (() -> Unit)? = null
+    private var listenerRegistered = false
+    private var appContext: Context? = null
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
@@ -70,14 +72,18 @@ object ShizukuActivator {
                 "(via depuração sem fio ou cabo) e tente de novo."
         }
         if (!hasPermission()) {
-            Shizuku.addRequestPermissionResultListener { requestCode, grantResult ->
-                if (requestCode == REQUEST_CODE &&
-                    grantResult == PackageManager.PERMISSION_GRANTED
-                ) {
-                    bind(ctx)
+            if (!listenerRegistered) {
+                listenerRegistered = true
+                Shizuku.addRequestPermissionResultListener { requestCode, grantResult ->
+                    if (requestCode == REQUEST_CODE &&
+                        grantResult == PackageManager.PERMISSION_GRANTED
+                    ) {
+                        appContext?.let { bind(it) }
+                    }
+                    onStatusChanged?.invoke()
                 }
-                onStatusChanged?.invoke()
             }
+            appContext = ctx.applicationContext
             Shizuku.requestPermission(REQUEST_CODE)
             return "Autorize o Muse Clipador na tela do Shizuku…"
         }
@@ -91,8 +97,14 @@ object ShizukuActivator {
         )
             .daemon(false)
             .processNameSuffix("server")
-            .version(1)
-        runCatching { Shizuku.bindUserService(args, connection) }
+            .version(runCatching {
+                ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionCode
+            }.getOrDefault(1))
+        val bound = runCatching { Shizuku.bindUserService(args, connection) }
+        if (bound.isFailure) {
+            onStatusChanged?.invoke()
+            return
+        }
         // O servidor escuta em localhost:27183; conecta o motor nele.
         Thread {
             repeat(10) {

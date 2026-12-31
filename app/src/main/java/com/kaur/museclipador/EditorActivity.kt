@@ -48,7 +48,7 @@ class EditorActivity : Activity() {
         barButton("💾 Salvar") { save(); toast("Keymap “${profile.name}” salvo") }
         barButton("➕ Tecla") {
             toast("Aperte a tecla no teclado (ex.: G, espaço, F)…")
-            Engine.keyCapture = { code ->
+            Engine.armKeyCapture { code ->
                 runOnUiThread {
                     val node = KeyNode(type = NodeType.TOUCH, label = Keys.name(code),
                         keyCode = code, x = 0.5f, y = 0.5f)
@@ -106,6 +106,14 @@ class EditorActivity : Activity() {
     }
 
     private fun addNode(type: NodeType) {
+        if (type == NodeType.CAMERA && profile.nodes.any { it.type == NodeType.CAMERA }) {
+            toast("Já existe uma Visão de jogo neste perfil")
+            return
+        }
+        if (type == NodeType.JOYSTICK && profile.nodes.any { it.type == NodeType.JOYSTICK }) {
+            toast("Já existe um analógico neste perfil")
+            return
+        }
         val node = when (type) {
             NodeType.JOYSTICK -> KeyNode(type = type, label = "Analógico",
                 keyCode = android.view.KeyEvent.KEYCODE_W, x = 0.16f, y = 0.72f, radiusDp = 64f)

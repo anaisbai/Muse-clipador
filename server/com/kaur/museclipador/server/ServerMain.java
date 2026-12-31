@@ -40,6 +40,7 @@ public final class ServerMain {
     private static final int REL_X = 0x00;
     private static final int REL_Y = 0x01;
     private static final int REL_WHEEL = 0x08;
+    private static final int REL_WHEEL_HI_RES = 0x0b;
     private static final int BTN_MOUSE = 0x110;
 
     private volatile BufferedWriter toApp;
@@ -66,28 +67,64 @@ public final class ServerMain {
         t.start();
     }
 
+    private volatile Socket currentClient;
+
     private void run() throws Exception {
         startInputReaders();
+        startHotplugWatcher();
         ServerSocket server = new ServerSocket(PORT);
         System.out.println("Muse Clipador server ouvindo em " + PORT);
         while (true) {
             Socket client = server.accept();
             client.setTcpNoDelay(true);
-            toApp = new BufferedWriter(new OutputStreamWriter(client.getOutputStream()));
+            // Cliente novo substitui o antigo: reconexão nunca trava.
+            Socket old = currentClient;
+            currentClient = client;
+            if (old != null) {
+                try { old.close(); } catch (Exception ignored) {}
+            }
+            Thread t = new Thread(() -> serveClient(client), "muse-client");
+            t.setDaemon(true);
+            t.start();
+        }
+    }
+
+    private void serveClient(Socket client) {
+        BufferedWriter writer = null;
+        try {
+            writer = new BufferedWriter(new OutputStreamWriter(client.getOutputStream()));
+            toApp = writer;
+            send("STATUS injector=" + (injector.ready() ? "ok" : "falhou")
+                    + " dispositivos=" + openDevices.size());
             BufferedReader fromApp = new BufferedReader(
                     new InputStreamReader(client.getInputStream()));
-            try {
-                String line;
-                while ((line = fromApp.readLine()) != null) {
-                    handleCommand(line.trim());
-                }
-            } catch (Exception ignored) {
-            } finally {
-                injector.releaseAll();
-                toApp = null;
-                try { client.close(); } catch (Exception ignored) {}
+            String line;
+            while ((line = fromApp.readLine()) != null) {
+                handleCommand(line.trim());
             }
+        } catch (Exception ignored) {
+        } finally {
+            if (toApp == writer) {
+                toApp = null;
+                injector.releaseAll();
+            }
+            try { client.close(); } catch (Exception ignored) {}
         }
+    }
+
+    private final java.util.Set<String> openDevices =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+
+    /** Mouse/teclado conectado depois da ativação também é reconhecido. */
+    private void startHotplugWatcher() {
+        Thread t = new Thread(() -> {
+            while (true) {
+                try { Thread.sleep(3000); } catch (InterruptedException e) { return; }
+                startInputReaders();
+            }
+        }, "muse-hotplug");
+        t.setDaemon(true);
+        t.start();
     }
 
     private void handleCommand(String line) {
@@ -131,7 +168,14 @@ public final class ServerMain {
         File[] devices = dir.listFiles((d, name) -> name.startsWith("event"));
         if (devices == null) return;
         for (File device : devices) {
-            Thread t = new Thread(() -> readDevice(device), "input-" + device.getName());
+            if (!openDevices.add(device.getName())) continue;
+            Thread t = new Thread(() -> {
+                try {
+                    readDevice(device);
+                } finally {
+                    openDevices.remove(device.getName());
+                }
+            }, "input-" + device.getName());
             t.setDaemon(true);
             t.start();
         }
@@ -142,6 +186,8 @@ public final class ServerMain {
         byte[] buffer = new byte[24];
         int pendingDx = 0;
         int pendingDy = 0;
+        int hiResAccum = 0;
+        boolean sawHiRes = false;
         try (FileInputStream in = new FileInputStream(device)) {
             while (true) {
                 int read = 0;
@@ -157,7 +203,13 @@ public final class ServerMain {
                 if (type == EV_REL) {
                     if (code == REL_X) pendingDx += value;
                     else if (code == REL_Y) pendingDy += value;
-                    else if (code == REL_WHEEL && value != 0) send("SCROLL " + value);
+                    else if (code == REL_WHEEL_HI_RES && value != 0) {
+                        sawHiRes = true;
+                        hiResAccum += value;
+                        while (hiResAccum >= 120) { send("SCROLL 1"); hiResAccum -= 120; }
+                        while (hiResAccum <= -120) { send("SCROLL -1"); hiResAccum += 120; }
+                    }
+                    else if (code == REL_WHEEL && value != 0 && !sawHiRes) send("SCROLL " + value);
                 } else if (type == 0) { // EV_SYN: fim do pacote — manda o delta acumulado junto
                     if (pendingDx != 0 || pendingDy != 0) {
                         send("REL " + pendingDx + " " + pendingDy);
@@ -185,6 +237,8 @@ public final class ServerMain {
      */
     static final class TouchInjector {
         private final Map<Integer, float[]> pointers = new HashMap<>();
+        private float lastX = 0;
+        private float lastY = 0;
         private long downTime = 0;
         private Object inputManager;
         private Method injectMethod;
@@ -202,6 +256,7 @@ public final class ServerMain {
         }
 
         synchronized void down(int id, float x, float y) {
+            lastX = x; lastY = y;
             boolean first = pointers.isEmpty();
             pointers.put(id, new float[]{x, y});
             if (first) downTime = android.os.SystemClock.uptimeMillis();
@@ -221,8 +276,13 @@ public final class ServerMain {
             dispatch(android.view.MotionEvent.ACTION_MOVE, id);
         }
 
+        boolean ready() { return inputManager != null; }
+
         synchronized void up(int id) {
-            if (!pointers.containsKey(id)) return;
+            if (!pointers.containsKey(id)) {
+                // Toque rápido sem DOWN registrado: sintetiza down+up.
+                down(id, lastX, lastY);
+            }
             boolean last = pointers.size() == 1;
             dispatch(last
                     ? android.view.MotionEvent.ACTION_UP

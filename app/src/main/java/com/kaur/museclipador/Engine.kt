@@ -7,6 +7,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -70,6 +72,17 @@ object Engine {
         var prevX = x
         var prevY = y
         var phase = PointerPhase.DOWN
+        var sentDown = false
+    }
+
+    private val lock = ReentrantLock()
+    private var delayExec: ScheduledExecutorService? = null
+    @Volatile private var keyCaptureAt = 0L
+    @Volatile private var camIdleTicks = 0
+
+    fun armKeyCapture(capture: (Int) -> Unit) {
+        keyCaptureAt = System.currentTimeMillis()
+        keyCapture = capture
     }
 
     private val pointers = ConcurrentHashMap<String, Pointer>()
@@ -87,33 +100,49 @@ object Engine {
     @Volatile private var joyVecX = 0f
     @Volatile private var joyVecY = 0f
 
+    @Synchronized
     fun start(ctx: Context) {
         profile = Store.activeProfile(ctx)
         settings = Store.loadSettings(ctx)
+        if (running) { ServerLink.tryConnect(ctx); return }
         suspended = settings.typingMode
-        if (running) return
         running = true
         val hz = settings.pollingHz.coerceIn(30, 240)
-        val tickMs = (1000L / hz).coerceAtLeast(4)
+        val tickUs = 1_000_000L / hz
+        val tickMs = (tickUs / 1000).coerceAtLeast(1)
         tickExec = Executors.newSingleThreadScheduledExecutor { r ->
             Thread(r, "muse-tick").apply { isDaemon = true; priority = Thread.MAX_PRIORITY }
         }.also {
-            it.scheduleAtFixedRate({ runCatching { tick(tickMs) } }, 0, tickMs, TimeUnit.MILLISECONDS)
+            it.scheduleWithFixedDelay({ runCatching { tick(tickMs) } }, 0, tickUs, TimeUnit.MICROSECONDS)
         }
-        macroExec = Executors.newScheduledThreadPool(2) { r ->
+        macroExec = Executors.newScheduledThreadPool(4) { r ->
             Thread(r, "muse-macro").apply { isDaemon = true }
         }
+        delayExec = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "muse-delay").apply { isDaemon = true }
+        }
         ServerLink.tryConnect(ctx)
+        // Reconecta sozinho se o Shizuku/ADB ativar depois do jogo aberto.
+        Thread {
+            while (running) {
+                Thread.sleep(3000)
+                if (running && !ServerLink.connected) ServerLink.tryConnect(ctx)
+            }
+        }.apply { isDaemon = true; name = "muse-reconnect" }.start()
         onStateChanged?.invoke()
     }
 
+    @Synchronized
     fun stop() {
         running = false
         cameraSuspended = false
         keyCapture = null
+        tickExec?.shutdownNow()
+        runCatching { tickExec?.awaitTermination(150, TimeUnit.MILLISECONDS) }
+        tickExec = null
         releaseAllPointers()
-        tickExec?.shutdownNow(); tickExec = null
         macroExec?.shutdownNow(); macroExec = null
+        delayExec?.shutdownNow(); delayExec = null
         heldKeys.clear(); loopMacros.clear()
         onStateChanged?.invoke()
     }
@@ -130,11 +159,14 @@ object Engine {
     }
 
     fun reload(ctx: Context) {
-        val wasRunning = running
-        if (wasRunning) releaseAllPointers()
+        if (running) releaseAllPointers()
+        heldKeys.clear(); loopMacros.clear()
+        camRecenterPending = false
+        joyVecX = 0f; joyVecY = 0f
         profile = Store.activeProfile(ctx)
         settings = Store.loadSettings(ctx)
         camX = -1f; camY = -1f
+        ServerLink.tryConnect(ctx)
     }
 
     // ---------------------------------------------------------------- entrada
@@ -144,18 +176,23 @@ object Engine {
         if (down) lastKeyAt = System.currentTimeMillis()
         // Editor capturando tecla: apertou G, cria botão G; espaço, cria espaço.
         keyCapture?.let { capture ->
-            if (down) {
+            if (System.currentTimeMillis() - keyCaptureAt > 10_000) {
                 keyCapture = null
-                capture(code)
+            } else {
+                if (down) {
+                    keyCapture = null
+                    if (code != KeyEvent.KEYCODE_ESCAPE) capture(code)
+                }
+                return true
             }
-            return true
         }
         val p = profile ?: return false
         if (!running) return false
 
         // Tecla da Visão de jogo: suspende/libera a câmera (mouse livre com setinha).
         val cameraNode = p.nodes.firstOrNull { it.type == NodeType.CAMERA }
-        if (cameraNode != null && (code == cameraNode.suspendKeyCode || code == KeyEvent.KEYCODE_F8)) {
+        if (!suspended && cameraNode != null &&
+            (code == cameraNode.suspendKeyCode || code == KeyEvent.KEYCODE_F8)) {
             if (down && code !in heldKeys) setCameraSuspended(!cameraSuspended)
             if (down) heldKeys.add(code) else heldKeys.remove(code)
             return true
@@ -203,6 +240,10 @@ object Engine {
     fun setCameraSuspended(value: Boolean) {
         if (cameraSuspended == value) return
         cameraSuspended = value
+        // Levanta tiro/ADS/cursor: nada fica preso ao trocar de modo.
+        profile?.nodes?.filter { it.keyCode < 0 }?.forEach { pointerUp("node:${it.id}") }
+        pointerUp("cursor")
+        heldKeys.removeAll { it < 0 }
         if (value) {
             pointerUp("cam")
             camRecenterPending = false
@@ -233,9 +274,16 @@ object Engine {
         if (!running || suspended || steps == 0) return
         val code = if (steps > 0) Keys.SCROLL_UP else Keys.SCROLL_DOWN
         val repeats = (abs(steps) * settings.scrollSpeed).roundToInt().coerceIn(1, 10)
-        repeat(repeats) {
-            onKey(code, true)
-            macroExec?.schedule({ onKey(code, false) }, 40, TimeUnit.MILLISECONDS)
+        val nodes = profile?.nodes?.filter {
+            (it.type == NodeType.TOUCH || it.type == NodeType.FIRE) && it.keyCode == code
+        } ?: return
+        repeat(repeats) { i ->
+            macroExec?.schedule({
+                nodes.forEach { pointerDown("node:${it.id}", it.x * screenW, it.y * screenH) }
+            }, i * 90L, TimeUnit.MILLISECONDS)
+            macroExec?.schedule({
+                nodes.forEach { pointerUp("node:${it.id}") }
+            }, i * 90L + 45, TimeUnit.MILLISECONDS)
         }
     }
 
@@ -250,13 +298,13 @@ object Engine {
             MacroMode.LOOP -> {
                 if (down) {
                     loopMacros[node.id] = true
-                    macroExec?.execute {
+                    Thread {
                         while (loopMacros[node.id] == true && running && !suspended) {
                             runMacroActions(macro.actions)
                             val total = macro.actions.sumOf { it.delayMs + it.durationMs }.coerceAtLeast(60)
                             Thread.sleep(total)
                         }
-                    }
+                    }.apply { isDaemon = true; name = "muse-macro-loop" }.start()
                 } else loopMacros[node.id] = false
             }
         }
@@ -264,7 +312,7 @@ object Engine {
 
     private fun runMacroActions(actions: List<MacroAction>) {
         val exec = macroExec ?: return
-        var at = settings.commandDelayMs
+        var at = 0L
         for (action in actions) {
             at += action.delayMs
             val key = "macro:${System.nanoTime()}"
@@ -280,24 +328,38 @@ object Engine {
 
     private fun allocId(): Int {
         for (i in 0 until 20) if (usedIds.add(i)) return i
-        return 19
+        return -1
     }
 
-    private fun pointerDown(key: String, x: Float, y: Float) {
-        pointers.computeIfAbsent(key) { Pointer(allocId(), x, y) }
+    private fun pointerDown(key: String, x: Float, y: Float) = lock.withLock {
+        val existing = pointers[key]
+        if (existing != null) {
+            if (existing.phase == PointerPhase.UP) {
+                // Apertou de novo antes do tick: ressuscita o dedo.
+                existing.phase = PointerPhase.DOWN
+                existing.sentDown = false
+                existing.x = x; existing.y = y
+                existing.prevX = x; existing.prevY = y
+            }
+            return@withLock
+        }
+        val id = allocId()
+        if (id >= 0) pointers[key] = Pointer(id, x, y)
     }
 
-    private fun pointerUp(key: String) {
+    private fun pointerUp(key: String) = lock.withLock {
         pointers[key]?.let { it.phase = PointerPhase.UP }
     }
 
     private fun releaseAllPointers() {
-        if (pointers.isEmpty()) { injector?.releaseAll(); return }
-        pointers.values.forEach { it.phase = PointerPhase.UP }
-        // Frame final imediato para nenhum toque ficar preso.
-        runCatching { dispatchFrame(16) }
-        pointers.clear(); usedIds.clear()
-        injector?.releaseAll()
+        lock.withLock {
+            if (pointers.isEmpty()) { injector?.releaseAll(); return }
+            pointers.values.forEach { it.phase = PointerPhase.UP }
+            // Frame final imediato (sem delay) para nenhum toque ficar preso.
+            runCatching { dispatchFrameLocked(16, immediate = true) }
+            pointers.clear(); usedIds.clear()
+            injector?.releaseAll()
+        }
     }
 
     // ---------------------------------------------------------------- tick
@@ -306,6 +368,7 @@ object Engine {
         if (!running || suspended) return
         updateJoystick()
         updateCamera()
+        pointers["cursor"]?.let { it.x = cursorX; it.y = cursorY }
         dispatchFrame(tickMs)
     }
 
@@ -318,9 +381,10 @@ object Engine {
         if (KeyEvent.KEYCODE_D in heldKeys || KeyEvent.KEYCODE_DPAD_RIGHT in heldKeys) tx += 1f
         val len = hypot(tx, ty)
         if (len > 1f) { tx /= len; ty /= len }
-        // Suavização leve: responde rápido sem tremer nas diagonais.
-        joyVecX += (tx - joyVecX) * 0.65f
-        joyVecY += (ty - joyVecY) * 0.65f
+        // Suavização por tempo: mesma resposta em qualquer polling.
+        val alpha = (0.65f * 120f / settings.pollingHz.coerceIn(30, 240)).coerceIn(0.1f, 1f)
+        joyVecX += (tx - joyVecX) * alpha
+        joyVecY += (ty - joyVecY) * alpha
         val active = tx != 0f || ty != 0f || hypot(joyVecX, joyVecY) > 0.08f
         val cx = node.x * screenW; val cy = node.y * screenH
         val radius = node.radiusDp * density
@@ -352,7 +416,21 @@ object Engine {
         val dx = accumDx.getAndSet(0)
         val dy = accumDy.getAndSet(0)
         if (camX < 0f) { camX = cx; camY = cy }
-        if (dx == 0 && dy == 0 && !pointers.containsKey("cam")) return
+        val firingNow = profile?.nodes?.any {
+            it.type == NodeType.FIRE && it.keyCode in heldKeys
+        } == true
+        if (dx == 0 && dy == 0) {
+            if (!pointers.containsKey("cam")) return
+            if (!firingNow || settings.recoilControl <= 0f) {
+                // Levanta o dedo da câmera após ~150ms parado.
+                if (++camIdleTicks > 18) {
+                    pointerUp("cam")
+                    camX = cx; camY = cy
+                    camIdleTicks = 0
+                }
+                return
+            }
+        } else camIdleTicks = 0
 
         val ads = Keys.MOUSE_RIGHT in heldKeys
         // Sensibilidade X/Y mora dentro da Visão de jogo (perfil).
@@ -361,11 +439,10 @@ object Engine {
         val adsFactor = if (ads) settings.adsSensitivity / settings.mouseSensitivity.coerceAtLeast(0.1f) else 1f
         var moveX = dx * baseX * adsFactor * if (settings.invertX) -1f else 1f
         var moveY = dy * baseY * adsFactor * if (settings.invertY) -1f else 1f
-        // Compensação de recuo: enquanto atira, puxa a câmera pra baixo.
-        val firing = profile?.nodes?.any {
-            it.type == NodeType.FIRE && it.keyCode in heldKeys
-        } == true
-        if (firing && settings.recoilControl > 0f) moveY += settings.recoilControl
+        // Compensação de recuo escalada pelo tempo (igual em qualquer polling).
+        if (firingNow && settings.recoilControl > 0f) {
+            moveY += settings.recoilControl * (1000f / settings.pollingHz.coerceIn(30, 240)) / 16.7f
+        }
 
         camX += moveX; camY += moveY
         pointerDown("cam", camX, camY)
@@ -379,28 +456,46 @@ object Engine {
         }
     }
 
-    private fun dispatchFrame(tickMs: Long) {
+    private fun dispatchFrame(tickMs: Long) = lock.withLock {
+        dispatchFrameLocked(tickMs, immediate = false)
+    }
+
+    private fun dispatchFrameLocked(tickMs: Long, immediate: Boolean) {
         if (pointers.isEmpty()) return
         val frames = mutableListOf<PointerFrame>()
         val finished = mutableListOf<String>()
+        var changed = false
         for ((key, p) in pointers) {
+            val x = p.x.coerceIn(0f, screenW.toFloat())
+            val y = p.y.coerceIn(0f, screenH.toFloat())
             val phase = when {
                 p.phase == PointerPhase.UP -> PointerPhase.UP
                 p.phase == PointerPhase.DOWN -> PointerPhase.DOWN
                 else -> PointerPhase.MOVE
             }
-            frames += PointerFrame(p.id, p.prevX, p.prevY, p.x, p.y, phase)
-            p.prevX = p.x; p.prevY = p.y
+            if (phase != PointerPhase.MOVE || x != p.prevX || y != p.prevY) changed = true
+            if (phase == PointerPhase.UP && !p.sentDown) {
+                // Toque rápido demais: manda DOWN+UP, senão o pulo/tiro some.
+                frames += PointerFrame(p.id, x, y, x, y, PointerPhase.DOWN)
+            }
+            frames += PointerFrame(p.id, p.prevX, p.prevY, x, y, phase)
+            if (phase == PointerPhase.DOWN) p.sentDown = true
+            p.prevX = x; p.prevY = y
             if (phase == PointerPhase.UP) finished += key else p.phase = PointerPhase.MOVE
         }
-        val delay = settings.commandDelayMs
-        if (delay > 0 && tickExec != null && Thread.currentThread().name != "muse-delay") {
-            val snapshot = frames.toList()
-            macroExec?.schedule({ injector?.frame(snapshot, tickMs) }, delay, TimeUnit.MILLISECONDS)
-        } else {
-            injector?.frame(frames, tickMs)
+        try {
+            if (changed) {
+                val delay = settings.commandDelayMs
+                if (!immediate && delay > 0 && delayExec != null) {
+                    val snapshot = frames.toList()
+                    delayExec?.schedule({ injector?.frame(snapshot, tickMs) }, delay, TimeUnit.MILLISECONDS)
+                } else {
+                    injector?.frame(frames, tickMs)
+                }
+            }
+        } finally {
+            for (key in finished) pointers.remove(key)?.let { usedIds.remove(it.id) }
         }
-        for (key in finished) pointers.remove(key)?.let { usedIds.remove(it.id) }
     }
 
     private val JOYSTICK_KEYS = setOf(

@@ -27,7 +27,9 @@ class AccessibilityInjector(private val service: AccessibilityService) : Injecto
     override fun frame(frames: List<PointerFrame>, tickMs: Long) {
         if (frames.isEmpty()) return
         val builder = GestureDescription.Builder()
-        val duration = tickMs.coerceIn(1, 100)
+        // Duração maior que o tick: a continuação chega antes do stroke acabar,
+        // sem flicker de câmera/tiro na acessibilidade.
+        val duration = tickMs.coerceIn(80, 120)
         var added = 0
         for (f in frames) {
             val path = Path().apply {
@@ -195,6 +197,25 @@ object EvdevMap {
         put(97, KeyEvent.KEYCODE_CTRL_RIGHT); put(100, KeyEvent.KEYCODE_ALT_RIGHT)
         put(103, KeyEvent.KEYCODE_DPAD_UP); put(105, KeyEvent.KEYCODE_DPAD_LEFT)
         put(106, KeyEvent.KEYCODE_DPAD_RIGHT); put(108, KeyEvent.KEYCODE_DPAD_DOWN)
+        put(12, KeyEvent.KEYCODE_MINUS); put(13, KeyEvent.KEYCODE_EQUALS)
+        put(26, KeyEvent.KEYCODE_LEFT_BRACKET); put(27, KeyEvent.KEYCODE_RIGHT_BRACKET)
+        put(39, KeyEvent.KEYCODE_SEMICOLON); put(40, KeyEvent.KEYCODE_APOSTROPHE)
+        put(41, KeyEvent.KEYCODE_GRAVE); put(43, KeyEvent.KEYCODE_BACKSLASH)
+        put(51, KeyEvent.KEYCODE_COMMA); put(52, KeyEvent.KEYCODE_PERIOD)
+        put(53, KeyEvent.KEYCODE_SLASH); put(58, KeyEvent.KEYCODE_CAPS_LOCK)
+        put(102, KeyEvent.KEYCODE_MOVE_HOME); put(104, KeyEvent.KEYCODE_PAGE_UP)
+        put(107, KeyEvent.KEYCODE_MOVE_END); put(109, KeyEvent.KEYCODE_PAGE_DOWN)
+        put(110, KeyEvent.KEYCODE_INSERT); put(111, KeyEvent.KEYCODE_FORWARD_DEL)
+        put(125, KeyEvent.KEYCODE_META_LEFT); put(126, KeyEvent.KEYCODE_META_RIGHT)
+        // Teclado numérico
+        put(71, KeyEvent.KEYCODE_NUMPAD_7); put(72, KeyEvent.KEYCODE_NUMPAD_8)
+        put(73, KeyEvent.KEYCODE_NUMPAD_9); put(75, KeyEvent.KEYCODE_NUMPAD_4)
+        put(76, KeyEvent.KEYCODE_NUMPAD_5); put(77, KeyEvent.KEYCODE_NUMPAD_6)
+        put(79, KeyEvent.KEYCODE_NUMPAD_1); put(80, KeyEvent.KEYCODE_NUMPAD_2)
+        put(81, KeyEvent.KEYCODE_NUMPAD_3); put(82, KeyEvent.KEYCODE_NUMPAD_0)
+        put(83, KeyEvent.KEYCODE_NUMPAD_DOT); put(96, KeyEvent.KEYCODE_NUMPAD_ENTER)
+        put(98, KeyEvent.KEYCODE_NUMPAD_DIVIDE); put(55, KeyEvent.KEYCODE_NUMPAD_MULTIPLY)
+        put(74, KeyEvent.KEYCODE_NUMPAD_SUBTRACT); put(78, KeyEvent.KEYCODE_NUMPAD_ADD)
     }
 
     fun toKeyCode(evdev: Int): Int? = map[evdev]

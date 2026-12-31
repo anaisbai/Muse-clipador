@@ -49,10 +49,20 @@ class MapperAccessibilityService : AccessibilityService() {
 
     override fun onKeyEvent(event: KeyEvent): Boolean {
         if (!Engine.running && Engine.keyCapture == null) return false
-        updateScreenSize()
         val down = event.action == KeyEvent.ACTION_DOWN
         if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return false
-        return Engine.onKey(event.keyCode, down)
+        // Botões do mouse via acessibilidade viram clique do mapeador.
+        val code = when (event.keyCode) {
+            KeyEvent.KEYCODE_BUTTON_1 -> Keys.MOUSE_LEFT
+            KeyEvent.KEYCODE_BUTTON_2 -> Keys.MOUSE_RIGHT
+            KeyEvent.KEYCODE_BUTTON_3 -> Keys.MOUSE_MIDDLE
+            else -> event.keyCode
+        }
+        // Com servidor ativo, a tecla já vem pelo evdev: consome sem duplicar.
+        if (ServerLink.connected && Engine.keyCapture == null) {
+            return !Engine.suspended
+        }
+        return Engine.onKey(code, down)
     }
 
     override fun onDestroy() {
@@ -63,8 +73,15 @@ class MapperAccessibilityService : AccessibilityService() {
     private fun updateScreenSize() {
         val wm = getSystemService(WindowManager::class.java)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = wm.currentWindowMetrics.bounds
-            Engine.screenW = bounds.width(); Engine.screenH = bounds.height()
+            // maximumWindowMetrics = tela inteira; troca conforme a rotação,
+            // senão o toque cai no lugar errado com o jogo em paisagem.
+            val bounds = wm.maximumWindowMetrics.bounds
+            val landscape = resources.configuration.orientation ==
+                android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            val w = maxOf(bounds.width(), bounds.height())
+            val h = minOf(bounds.width(), bounds.height())
+            if (landscape) { Engine.screenW = w; Engine.screenH = h }
+            else { Engine.screenW = h; Engine.screenH = w }
         } else {
             @Suppress("DEPRECATION") val metrics = DisplayMetrics()
             @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(metrics)
@@ -88,6 +105,8 @@ class OverlayService : Service() {
     private var cursorView: CursorOverlayView? = null
     private var editBar: View? = null
     private var editing = false
+    private var sensitivityPanel: View? = null
+    private var suspendedBeforeEdit = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -110,10 +129,13 @@ class OverlayService : Service() {
 
     override fun onDestroy() {
         Engine.stop()
-        listOf(ball, nodesView, menu, editView, editBar, cursorView).forEach { v ->
+        listOf(ball, nodesView, menu, editView, editBar, cursorView, sensitivityPanel).forEach { v ->
             v?.let { runCatching { wm.removeView(it) } }
         }
-        ball = null; nodesView = null; menu = null; editView = null; editBar = null; cursorView = null
+        ball = null; nodesView = null; menu = null; editView = null; editBar = null
+        cursorView = null; sensitivityPanel = null
+        Engine.onStateChanged = null
+        Engine.onCursorChanged = null
         super.onDestroy()
     }
 
@@ -124,7 +146,7 @@ class OverlayService : Service() {
      */
     private fun showEditor() {
         if (editing) return
-        editing = true
+        suspendedBeforeEdit = Engine.suspended
         Engine.setSuspended(true) // não dispara toques enquanto edita
         menu?.let { runCatching { wm.removeView(it) } }; menu = null
         nodesView?.let { runCatching { wm.removeView(it) } }; nodesView = null
@@ -142,7 +164,14 @@ class OverlayService : Service() {
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         )
-        runCatching { wm.addView(view, params) }
+        val added = runCatching { wm.addView(view, params) }.isSuccess
+        if (!added) {
+            Engine.setSuspended(suspendedBeforeEdit)
+            toast("Permita a sobreposição para editar sobre o jogo")
+            refresh()
+            return
+        }
+        editing = true
         view.isFocusable = true
         view.isFocusableInTouchMode = true
         view.requestFocus()
@@ -174,13 +203,15 @@ class OverlayService : Service() {
         }
         barButton("➕ Tecla") {
             toast("Aperte a tecla no teclado (ex.: G, espaço, F)…")
-            Engine.keyCapture = { code ->
-                profile.nodes.add(KeyNode(
-                    type = NodeType.TOUCH, label = Keys.name(code),
-                    keyCode = code, x = 0.5f, y = 0.5f
-                ))
-                view.post { view.invalidate() }
-                toast("Tecla ${Keys.name(code)} adicionada — arraste pra cima do botão do jogo")
+            Engine.armKeyCapture { code ->
+                view.post {
+                    profile.nodes.add(KeyNode(
+                        type = NodeType.TOUCH, label = Keys.name(code),
+                        keyCode = code, x = 0.5f, y = 0.5f
+                    ))
+                    view.invalidate()
+                    toast("Tecla ${Keys.name(code)} adicionada — arraste pra cima do botão do jogo")
+                }
             }
         }
         barButton("👁 Visão de jogo") {
@@ -206,7 +237,7 @@ class OverlayService : Service() {
             if (node == null) toast("Toque no botão que quer trocar (ex.: Correr/Shift)")
             else {
                 toast("Aperte a nova tecla pra “${node.label}”…")
-                Engine.keyCapture = { code ->
+                Engine.armKeyCapture { code ->
                     node.keyCode = code
                     view.post { view.invalidate() }
                     toast("“${node.label}” agora é ${Keys.name(code)}")
@@ -217,6 +248,18 @@ class OverlayService : Service() {
             Engine.setCameraSuspended(!Engine.cameraSuspended)
             toast(if (Engine.cameraSuspended) "Visão suspensa — setinha livre" else "Visão ativa — câmera no mouse")
         }
+        barButton("➖ Tamanho") {
+            view.selected?.let {
+                it.radiusDp = (it.radiusDp - 4f).coerceIn(18f, 120f)
+                view.invalidate()
+            } ?: toast("Toque num botão primeiro")
+        }
+        barButton("➕ Tamanho") {
+            view.selected?.let {
+                it.radiusDp = (it.radiusDp + 4f).coerceIn(18f, 120f)
+                view.invalidate()
+            } ?: toast("Toque num botão primeiro")
+        }
         barButton("🗑 Excluir selecionado") {
             view.selected?.let { profile.nodes.remove(it); view.selected = null; view.invalidate() }
                 ?: toast("Toque num botão primeiro")
@@ -224,7 +267,7 @@ class OverlayService : Service() {
         barButton("✖ Fechar") {
             saveProfile(profile)
             closeEditor()
-            Engine.setSuspended(false)
+            Engine.setSuspended(suspendedBeforeEdit)
             refresh()
         }
         bar.addView(row)
@@ -242,6 +285,7 @@ class OverlayService : Service() {
     }
 
     private fun showSensitivityPanel(profile: Profile, editView: EditOverlayView) {
+        if (sensitivityPanel != null) return
         val panel = android.widget.LinearLayout(this).apply {
             orientation = android.widget.LinearLayout.VERTICAL
             setPadding(32, 24, 32, 24)
@@ -259,6 +303,7 @@ class OverlayService : Service() {
         panel.addView(Ui.button(this, "✔ Pronto", primary = true) {
             saveProfile(profile)
             runCatching { wm.removeView(panel) }
+            sensitivityPanel = null
             editView.invalidate()
         })
         params = WindowManager.LayoutParams(
@@ -269,11 +314,13 @@ class OverlayService : Service() {
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
         ).apply { gravity = Gravity.CENTER }
-        runCatching { wm.addView(panel, params) }
+        if (runCatching { wm.addView(panel, params) }.isSuccess) sensitivityPanel = panel
     }
 
     private fun closeEditor() {
         editing = false
+        Engine.keyCapture = null
+        sensitivityPanel?.let { runCatching { wm.removeView(it) } }; sensitivityPanel = null
         editView?.let { runCatching { wm.removeView(it) } }; editView = null
         editBar?.let { runCatching { wm.removeView(it) } }; editBar = null
     }
@@ -557,6 +604,8 @@ class NodesOverlayView(ctx: Context) : View(ctx) {
 class EditOverlayView(ctx: Context, private val profile: Profile) : View(ctx) {
     var selected: KeyNode? = null
     private var dragging: KeyNode? = null
+    private var grabDx = 0f
+    private var grabDy = 0f
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
@@ -604,16 +653,20 @@ class EditOverlayView(ctx: Context, private val profile: Profile) : View(ctx) {
                 val density = resources.displayMetrics.density
                 dragging = profile.nodes.asReversed().firstOrNull { node ->
                     hypot(event.x - node.x * width, event.y - node.y * height) <=
-                        node.radiusDp * density + 28f
+                        node.radiusDp * density + 14f * density
                 }
                 selected = dragging
+                dragging?.let {
+                    grabDx = event.x - it.x * width
+                    grabDy = event.y - it.y * height
+                }
                 invalidate()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
                 dragging?.let {
-                    it.x = (event.x / width).coerceIn(0.02f, 0.98f)
-                    it.y = (event.y / height).coerceIn(0.02f, 0.98f)
+                    it.x = ((event.x - grabDx) / width).coerceIn(0.02f, 0.98f)
+                    it.y = ((event.y - grabDy) / height).coerceIn(0.02f, 0.98f)
                     invalidate()
                 }
                 return true
