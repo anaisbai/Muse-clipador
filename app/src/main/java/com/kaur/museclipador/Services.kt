@@ -58,15 +58,19 @@ class MapperAccessibilityService : AccessibilityService() {
             KeyEvent.KEYCODE_BUTTON_3 -> Keys.MOUSE_MIDDLE
             else -> event.keyCode
         }
-        // Com servidor ativo, a tecla já vem pelo evdev: consome sem duplicar.
-        if (ServerLink.connected && Engine.keyCapture == null) {
+        // Com servidor vivo, a tecla já vem pelo evdev: consome sem duplicar.
+        // Se o servidor está mudo, a acessibilidade assume (nada morre).
+        if (ServerLink.alive() && Engine.keyCapture == null) {
             return !Engine.suspended
         }
         return Engine.onKey(code, down)
     }
 
     override fun onDestroy() {
-        if (instance == this) instance = null
+        if (instance == this) {
+            instance = null
+            if (!ServerLink.connected) Engine.injector = null
+        }
         super.onDestroy()
     }
 
@@ -76,8 +80,10 @@ class MapperAccessibilityService : AccessibilityService() {
             // maximumWindowMetrics = tela inteira; troca conforme a rotação,
             // senão o toque cai no lugar errado com o jogo em paisagem.
             val bounds = wm.maximumWindowMetrics.bounds
-            val landscape = resources.configuration.orientation ==
-                android.content.res.Configuration.ORIENTATION_LANDSCAPE
+            @Suppress("DEPRECATION")
+            val rotation = wm.defaultDisplay?.rotation ?: 0
+            val landscape = rotation == android.view.Surface.ROTATION_90 ||
+                rotation == android.view.Surface.ROTATION_270
             val w = maxOf(bounds.width(), bounds.height())
             val h = minOf(bounds.width(), bounds.height())
             if (landscape) { Engine.screenW = w; Engine.screenH = h }

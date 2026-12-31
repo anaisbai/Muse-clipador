@@ -25,6 +25,8 @@ data class PointerFrame(
 /** Quem realmente injeta os toques: acessibilidade ou servidor ADB (shell). */
 interface Injector {
     val name: String
+    /** Acessibilidade precisa de frame de continuação mesmo com dedo parado. */
+    val needsHeartbeat: Boolean get() = false
     fun frame(frames: List<PointerFrame>, tickMs: Long)
     fun releaseAll()
 }
@@ -59,6 +61,10 @@ object Engine {
     /** Editor aguardando o usuário apertar uma tecla para criar o botão. */
     @Volatile var keyCapture: ((Int) -> Unit)? = null
     @Volatile var lastKeyAt = 0L
+    @Volatile var lastKeyDiag = "nenhuma tecla ainda"
+    @Volatile var lastFrameAt = 0L
+    @Volatile var gesturesOk = 0
+    @Volatile var gesturesCancelled = 0
     @Volatile var lastMouseAt = 0L
     @Volatile var profile: Profile? = null
     @Volatile var settings: AppSettings = AppSettings()
@@ -217,6 +223,12 @@ object Engine {
         if (down && wasHeld) return true // ignora auto-repeat do teclado
 
         var consumed = false
+        if (down) {
+            val matched = p.nodes.firstOrNull { it.keyCode == code }
+            lastKeyDiag = if (matched != null)
+                "${Keys.name(code)} → ${matched.label}"
+            else "${Keys.name(code)} → sem botão neste perfil"
+        }
         for (node in p.nodes) {
             when (node.type) {
                 NodeType.TOUCH, NodeType.FIRE -> if (node.keyCode == code) {
@@ -484,12 +496,16 @@ object Engine {
             if (phase == PointerPhase.UP) finished += key else p.phase = PointerPhase.MOVE
         }
         try {
-            if (changed) {
+            if (injector == null) {
+                injector = MapperAccessibilityService.instance?.let { AccessibilityInjector(it) }
+            }
+            if (changed || injector?.needsHeartbeat == true) {
                 val delay = settings.commandDelayMs
                 if (!immediate && delay > 0 && delayExec != null) {
                     val snapshot = frames.toList()
                     delayExec?.schedule({ injector?.frame(snapshot, tickMs) }, delay, TimeUnit.MILLISECONDS)
                 } else {
+                    lastFrameAt = System.currentTimeMillis()
                     injector?.frame(frames, tickMs)
                 }
             }

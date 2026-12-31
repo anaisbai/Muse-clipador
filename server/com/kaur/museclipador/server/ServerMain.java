@@ -94,8 +94,9 @@ public final class ServerMain {
         try {
             writer = new BufferedWriter(new OutputStreamWriter(client.getOutputStream()));
             toApp = writer;
-            send("STATUS injector=" + (injector.ready() ? "ok" : "falhou")
-                    + " dispositivos=" + openDevices.size());
+            send("STATUS injector=" + injector.status()
+                    + " dispositivos=" + openDevices.size()
+                    + " evdev_ok=" + evdevOk + " evdev_falha=" + evdevFail);
             BufferedReader fromApp = new BufferedReader(
                     new InputStreamReader(client.getInputStream()));
             String line;
@@ -112,6 +113,8 @@ public final class ServerMain {
         }
     }
 
+    static volatile int evdevOk = 0;
+    static volatile int evdevFail = 0;
     private final java.util.Set<String> openDevices =
             java.util.Collections.synchronizedSet(new java.util.HashSet<>());
 
@@ -189,6 +192,7 @@ public final class ServerMain {
         int hiResAccum = 0;
         boolean sawHiRes = false;
         try (FileInputStream in = new FileInputStream(device)) {
+            evdevOk++;
             while (true) {
                 int read = 0;
                 while (read < buffer.length) {
@@ -224,8 +228,9 @@ public final class ServerMain {
                     }
                 }
             }
-        } catch (Exception ignored) {
-            // Sem permissão neste dispositivo (ex.: touchscreen) — os outros continuam.
+        } catch (Exception e) {
+            evdevFail++;
+            System.out.println("evdev " + device.getName() + ": " + e);
         }
     }
 
@@ -242,16 +247,46 @@ public final class ServerMain {
         private long downTime = 0;
         private Object inputManager;
         private Method injectMethod;
+        String path = "falhou";
+        volatile boolean lastInjectOk = false;
 
         TouchInjector() {
+            // Cadeia de fallbacks: InputManager -> InputManagerGlobal -> IInputManager
+            String[][] candidates = {
+                {"android.hardware.input.InputManager", "inputmanager"},
+                {"android.hardware.input.InputManagerGlobal", "global"},
+            };
+            for (String[] c : candidates) {
+                try {
+                    Class<?> cls = Class.forName(c[0]);
+                    Object inst = cls.getMethod("getInstance").invoke(null);
+                    Method m = cls.getMethod("injectInputEvent",
+                            android.view.InputEvent.class, int.class);
+                    inputManager = inst;
+                    injectMethod = m;
+                    path = c[1];
+                    return;
+                } catch (Exception e) {
+                    System.out.println(c[0] + " indisponível: " + e);
+                }
+            }
             try {
-                Class<?> cls = Class.forName("android.hardware.input.InputManager");
-                Method getInstance = cls.getMethod("getInstance");
-                inputManager = getInstance.invoke(null);
-                injectMethod = cls.getMethod("injectInputEvent",
-                        android.view.InputEvent.class, int.class);
+                Class<?> sm = Class.forName("android.os.ServiceManager");
+                Object binder = sm.getMethod("getService", String.class).invoke(null, "input");
+                Class<?> stub = Class.forName("android.hardware.input.IInputManager$Stub");
+                Object svc = stub.getMethod("asInterface", android.os.IBinder.class)
+                        .invoke(null, binder);
+                for (Method m : svc.getClass().getMethods()) {
+                    if (m.getName().equals("injectInputEvent")
+                            && m.getParameterTypes().length == 2) {
+                        inputManager = svc;
+                        injectMethod = m;
+                        path = "iinputmanager";
+                        return;
+                    }
+                }
             } catch (Exception e) {
-                System.out.println("InputManager indisponível: " + e);
+                System.out.println("IInputManager indisponível: " + e);
             }
         }
 
@@ -277,6 +312,7 @@ public final class ServerMain {
         }
 
         boolean ready() { return inputManager != null; }
+        String status() { return path; }
 
         synchronized void up(int id) {
             if (!pointers.containsKey(id)) {
@@ -329,9 +365,16 @@ public final class ServerMain {
                     props, coords, 0, 0, 1f, 1f, 0, 0,
                     android.view.InputDevice.SOURCE_TOUCHSCREEN, 0);
             try {
-                // 0 = INJECT_INPUT_EVENT_MODE_ASYNC (não bloqueia o tick)
-                injectMethod.invoke(inputManager, event, 0);
-            } catch (Exception ignored) {
+                // Sem displayId o Android pode descartar o toque injetado.
+                try {
+                    event.getClass().getMethod("setDisplayId", int.class).invoke(event, 0);
+                } catch (Exception ignored) {}
+                // 1 = WAIT_FOR_RESULT: sabemos se o toque foi aceito.
+                Object result = injectMethod.invoke(inputManager, event, 1);
+                lastInjectOk = !(result instanceof Boolean) || (Boolean) result;
+            } catch (Exception e) {
+                lastInjectOk = false;
+                System.out.println("inject falhou: " + e);
             } finally {
                 event.recycle();
             }

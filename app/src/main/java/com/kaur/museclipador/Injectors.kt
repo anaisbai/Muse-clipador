@@ -21,36 +21,65 @@ import kotlin.concurrent.thread
  */
 class AccessibilityInjector(private val service: AccessibilityService) : Injector {
     override val name = "Acessibilidade"
+    override val needsHeartbeat = true
     private val strokes = HashMap<Int, GestureDescription.StrokeDescription>()
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    private val callback = object : AccessibilityService.GestureResultCallback() {
+        override fun onCompleted(gestureDescription: GestureDescription?) {
+            Engine.gesturesOk++
+        }
+        override fun onCancelled(gestureDescription: GestureDescription?) {
+            Engine.gesturesCancelled++
+            synchronized(this@AccessibilityInjector) { strokes.clear() }
+        }
+    }
 
     @Synchronized
     override fun frame(frames: List<PointerFrame>, tickMs: Long) {
         if (frames.isEmpty()) return
-        val builder = GestureDescription.Builder()
-        // Duração maior que o tick: a continuação chega antes do stroke acabar,
-        // sem flicker de câmera/tiro na acessibilidade.
-        val duration = tickMs.coerceIn(80, 120)
-        var added = 0
-        for (f in frames) {
-            val path = Path().apply {
-                moveTo(f.prevX, f.prevY)
-                // Segmento mínimo: gesto de duração com ponto parado também precisa de caminho.
-                lineTo(if (f.x == f.prevX) f.x + 0.1f else f.x, f.y)
-            }
-            val willContinue = f.phase != PointerPhase.UP
-            val previous = strokes[f.pointerId]
-            val stroke = if (f.phase == PointerPhase.DOWN || previous == null) {
-                GestureDescription.StrokeDescription(path, 0, duration, willContinue)
-            } else {
-                previous.continueStroke(path, 0, duration, willContinue)
-            }
-            if (willContinue) strokes[f.pointerId] = stroke else strokes.remove(f.pointerId)
-            builder.addStroke(stroke)
-            added++
+        // DOWN+UP do mesmo dedo no mesmo gesto = dedos simultâneos: separa.
+        val downIds = frames.filter { it.phase == PointerPhase.DOWN }.map { it.pointerId }.toSet()
+        val now = frames.filter { !(it.phase == PointerPhase.UP && it.pointerId in downIds) }
+        val later = frames.filter { it.phase == PointerPhase.UP && it.pointerId in downIds }
+        dispatch(now, tickMs)
+        if (later.isNotEmpty()) {
+            handler.postDelayed({ frame(later, tickMs) }, 70)
         }
-        if (added == 0) return
-        val ok = runCatching { service.dispatchGesture(builder.build(), null, null) }.getOrDefault(false)
-        if (!ok) strokes.clear() // próximo frame recomeça os dedos limpos
+    }
+
+    private fun dispatch(frames: List<PointerFrame>, tickMs: Long) {
+        if (frames.isEmpty()) return
+        runCatching {
+            val builder = GestureDescription.Builder()
+            // Duração curta, perto do tick: gesto novo não cancela o anterior
+            // e o heartbeat mantém o dedo vivo enquanto segura a tecla.
+            val duration = tickMs.coerceIn(16, 30)
+            for (f in frames) {
+                val path = Path().apply {
+                    moveTo(f.prevX, f.prevY)
+                    lineTo(if (f.x == f.prevX) f.x + 0.1f else f.x, f.y)
+                }
+                val willContinue = f.phase != PointerPhase.UP
+                val previous = strokes[f.pointerId]
+                val stroke = if (f.phase == PointerPhase.DOWN || previous == null) {
+                    GestureDescription.StrokeDescription(path, 0, duration, willContinue)
+                } else {
+                    previous.continueStroke(path, 0, duration, willContinue)
+                }
+                if (willContinue) strokes[f.pointerId] = stroke else strokes.remove(f.pointerId)
+                builder.addStroke(stroke)
+            }
+            val ok = service.dispatchGesture(builder.build(), callback, handler)
+            Engine.lastFrameAt = System.currentTimeMillis()
+            if (!ok) {
+                Engine.gesturesCancelled++
+                strokes.clear()
+            }
+        }.onFailure {
+            Engine.gesturesCancelled++
+            strokes.clear()
+        }
     }
 
     @Synchronized
@@ -92,8 +121,17 @@ object ServerLink {
     const val PORT = 27183
     @Volatile var connected = false
         private set
+    @Volatile var status: String = "não conectado"
+    @Volatile var lastInputAt = 0L
+    @Volatile var connectedAt = 0L
     private var socket: Socket? = null
     @Volatile private var connecting = false
+    private var pendingWriter: BufferedWriter? = null
+
+    /** Servidor provou que lê teclado/mouse recentemente? */
+    fun alive(): Boolean =
+        connected && (System.currentTimeMillis() - connectedAt < 6000 ||
+            System.currentTimeMillis() - lastInputAt < 6000)
 
     fun tryConnect(ctx: Context) {
         if (connected || connecting) return
@@ -107,7 +145,9 @@ object ServerLink {
                 val writer = BufferedWriter(OutputStreamWriter(s.getOutputStream()))
                 val reader = BufferedReader(InputStreamReader(s.getInputStream()))
                 connected = true
-                Engine.injector = ServerInjector(writer)
+                connectedAt = System.currentTimeMillis()
+                status = "conectado, aguardando confirmação do servidor…"
+                pendingWriter = writer
                 Engine.onStateChanged?.invoke()
                 // Servidor manda entrada bruta: KEY <evdev> <0|1>, REL <dx> <dy>,
                 // BTN <código> <0|1>, SCROLL <passos>
@@ -123,7 +163,20 @@ object ServerLink {
 
     private fun handleLine(line: String) {
         val parts = line.split(' ')
+        if (parts.isEmpty()) return
+        if (parts[0] == "STATUS" || parts[0] == "HELLO") {
+            status = line
+            // Só vira injetor principal se o servidor confirma injeção OK.
+            if (line.contains("injector=ok") || line.contains("injector=inputmanager") ||
+                line.contains("injector=global") || line.contains("injector=iinputmanager")
+            ) {
+                pendingWriter?.let { Engine.injector = ServerInjector(it) }
+            }
+            Engine.onStateChanged?.invoke()
+            return
+        }
         if (parts.size < 2) return
+        lastInputAt = System.currentTimeMillis()
         when (parts[0]) {
             "KEY" -> EvdevMap.toKeyCode(parts[1].toIntOrNull() ?: return)
                 ?.let { Engine.onKey(it, parts.getOrNull(2) == "1") }
@@ -148,6 +201,8 @@ object ServerLink {
     fun disconnect() {
         val was = connected
         connected = false
+        status = "não conectado"
+        pendingWriter = null
         runCatching { socket?.close() }
         socket = null
         if (was) {
